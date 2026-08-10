@@ -45,7 +45,7 @@ function views(): Fetcher {
       } catch {
         if (url.pathname.startsWith('/snippets/pagefield/') || url.pathname === '/snippets/color-tag-picker.liquid') {
           try {
-            return new Response(await readFile(fileURLToPath(new URL(`../../cms/views${url.pathname}`, import.meta.url).href), 'utf8'));
+            return new Response(await readFile(fileURLToPath(new URL(`../../cms/src/core/views${url.pathname}`, import.meta.url).href), 'utf8'));
           } catch {
             // Fall through to the normal not-found response.
           }

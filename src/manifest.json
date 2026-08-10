@@ -2,6 +2,7 @@
   "id": "events",
   "name": "Events Suite",
   "version": "0.1.0",
+  "trustLevel": "trusted-ui",
   "autoTenant": true,
   "i18n": true,
   "hooks": ["create", "submission", "publish", "unpublish", "delete"],

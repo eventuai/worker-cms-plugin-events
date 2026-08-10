@@ -73,13 +73,16 @@ fall back to its built-in editor.
 npm install && npm run dev
 ```
 
-## Register into the CMS (D1 URL transport — no service binding)
+## Register into the CMS (HTTPS URL transport — no service binding)
 
 1. `wrangler deploy` this Worker, then `wrangler secret put PLUGIN_SECRET`.
-2. In the CMS: **Admin → Plugins → Register plugin**, paste this Worker's base URL.
-   (Requires the `plugin:manage` permission and the same `PLUGIN_SECRET` on the CMS.)
+2. In the CMS: **Admin → Plugins → Register plugin**, paste this Worker's base URL
+   and configure this plugin's dedicated shared secret (requires `plugin:manage`).
 
-No `wrangler.toml` change or CMS redeploy needed.
+No `wrangler.toml` change or CMS redeploy is needed. The manifest is
+`trusted-ui` + `autoTenant`; CMS Connect enrolls the Worker through
+`/__plugin/tenants/enroll` and stores the per-CMS record in `TENANTS` KV.
+`CMS_URL` + `PLUGIN_SECRET` remain a single-tenant fallback for local installs.
 
 ## Email delivery setup
 
