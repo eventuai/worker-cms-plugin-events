@@ -48,6 +48,7 @@ describe('SES adapter', () => {
     const captured = stubSesFetch();
     await sendViaSes({ ...SES_ENV, AWS_SES_CONFIGURATION_SET: 'default' }, email({
       replyTo: 'rsvp@example.com',
+      cc: ['pa@example.com'],
       bcc: ['archive@example.com', 'log@example.com'],
     }));
 
@@ -66,6 +67,7 @@ describe('SES adapter', () => {
       Destination: {
         ToAddresses: ['guest@example.com'],
         BccAddresses: ['archive@example.com', 'log@example.com'],
+        CcAddresses: ['pa@example.com'],
       },
       ReplyToAddresses: ['rsvp@example.com'],
       Content: {

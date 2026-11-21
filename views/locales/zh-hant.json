@@ -59,7 +59,8 @@
         "set_the_sender_email_above_and_save_before_sending_a_test": "請先在上方設定寄件者電郵並儲存，然後傳送測試。",
         "styling": "樣式",
         "test_example_com": "test@example.com",
-        "language": "語言"
+        "language": "語言",
+        "sms_text_help": "此語言的短訊內容。此處不設定短訊發送服務。"
       },
       "edm_form": {
         "create_edit": "建立並編輯",
@@ -221,14 +222,15 @@
         "make_a_copy_of": "建立副本："
       },
       "event_import": {
-        "csv_file": "CSV 檔案",
+        "csv_file": "CSV / Excel 檔案",
         "import_guests": "匯入賓客",
         "preview_import": "預覽匯入",
         "reading_csv": "正在讀取 CSV",
         "and_check_in_columns": "以及簽到欄位。",
         "column_routes_each_row": "欄位會將每列分配至相應賓客名單。",
         "recognised_columns_include": "可識別的欄位包括",
-        "upload_one_csv_for_the_whole_event": "為整個活動上載一個 CSV。"
+        "upload_one_csv_for_the_whole_event": "為整個活動上載 CSV 或 Excel 工作簿。",
+        "sheet_list_help": "Excel 工作表預設以表名作為賓客名單；如有名單名稱欄位，則按每列分配。名單名稱不得留空，來源編號在同一名單內必須唯一。"
       },
       "event_import_preview": {
         "cancel": "取消",
@@ -370,7 +372,12 @@
         "unnamed_plus_guests": "未命名同行賓客",
         "wechat": "微信",
         "latest_submission": "最新提交",
-        "refill_hint": "勾選某封 eDM，嘉賓即可再次提交該封的 RSVP 表格；每封在下次提交後會自動關閉。"
+        "refill_hint": "勾選某封 eDM，嘉賓即可再次提交該封的 RSVP 表格；每封在下次提交後會自動關閉。",
+        "full_name": "全名",
+        "bio": "簡介",
+        "main_qr_label": "主賓 QR 標籤",
+        "plus_qr_label": "同行賓客 QR 標籤",
+        "source_no": "來源編號"
       },
       "guest_dedupe": {
         "back_to_guest_list": "← 返回賓客名單",
@@ -384,7 +391,7 @@
         "removing": "正在移除"
       },
       "guest_import": {
-        "csv_file": "CSV 檔案",
+        "csv_file": "CSV / Excel 檔案",
         "import_guests": "匯入賓客",
         "preview_import": "預覽匯入",
         "reading_csv": "正在讀取 CSV",
@@ -498,7 +505,12 @@
         "delete_this_guest_list_and_its_guests": "要刪除此賓客名單及其中的賓客嗎？",
         "drag_to_reorder": "拖曳以重新排序",
         "no_guest_lists_yet_create_one_to_begin_inviting_guests": "尚未有賓客名單。建立名單以開始邀請賓客。",
-        "this_event_is_archived_its_guest_lists_and_guests_are_read_only": "此活動已封存，其賓客名單及賓客現為唯讀。"
+        "this_event_is_archived_its_guest_lists_and_guests_are_read_only": "此活動已封存，其賓客名單及賓客現為唯讀。",
+        "delete_selected": "刪除所選名單",
+        "delete_selected_confirm": "刪除所選來賓名單及其所有來賓？",
+        "select_lists": "選取來賓名單",
+        "deleting_selected": "正在刪除來賓名單",
+        "deletion_summary": "本輪已刪除 {completed} 個名單及 {trashed} 位來賓。"
       },
       "guest_qr": {
         "badge_pairing": "配對證件",
@@ -536,7 +548,11 @@
         "no_email_2": "沒有電郵",
         "paused": "已暫停",
         "qr": "QR",
-        "risky": "有風險"
+        "risky": "有風險",
+        "copy_rsvp_link": "複製 RSVP 連結",
+        "rsvp_link_copied": "已複製 RSVP 連結",
+        "copy_link_manually": "選取並複製連結",
+        "rsvp_link_failed": "無法產生 RSVP 連結"
       },
       "guests": {
         "email": "電郵",
@@ -716,6 +732,17 @@
         "drag_a_session_to_reorder_it_edit_session_details_on_the_event_page": "拖曳場次以重新排序；場次詳情可在活動頁面編輯。",
         "drag_to_reorder": "拖曳以重新排序",
         "this_event_has_no_sessions_yet": "此活動尚未有場次。"
+      },
+      "primary_guest": {
+        "manage": "主要來賓",
+        "managed": "此關係由 RSVP 回覆管理，請透過該回覆編輯同行來賓。",
+        "unlink": "解除主要來賓連結",
+        "search": "搜尋活動來賓",
+        "select": "設定主要來賓",
+        "no_results": "搜尋此活動的主要來賓。本頁沒有符合的主要來賓。",
+        "back": "返回",
+        "previous": "上一頁",
+        "next": "下一頁"
       }
     }
   }

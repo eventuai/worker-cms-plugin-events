@@ -27,6 +27,7 @@ import {
   items,
   type CmsPage,
 } from './cms';
+import { qrCaption } from './qr-labels';
 import { materializedCompanionLinks, plusGuestDetails, type MaterializedCompanionLink, type PlusGuestDetail } from './plus-guests';
 import { ensureAdhocGuestList } from './rsvp';
 import { adminView } from './templates/views';
@@ -223,7 +224,10 @@ async function createCompanionGuest(
     page_id: listId,
     name: detail.name,
     slug: guestSlug(),
-    lect: companionLect(primary, detail, responseRef, status, submittedAt, listId, eventId, []),
+    lect: {
+      ...companionLect(primary, detail, responseRef, status, submittedAt, listId, eventId, []),
+      ...(qrCaption(primary.lect, detail.index, '') ? { qrcode_label: qrCaption(primary.lect, detail.index, '') } : {}),
+    },
   });
 }
 

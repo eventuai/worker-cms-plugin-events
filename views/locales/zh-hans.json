@@ -9,7 +9,8 @@
   "events": {
     "views": {
       "edm_edit": {
-        "drag_to_reorder": "拖曳以重新排序"
+        "drag_to_reorder": "拖曳以重新排序",
+        "sms_text_help": "此语言的短信内容。此处不设置短信发送服务。"
       },
       "events": {
         "active": "进行中",
@@ -104,7 +105,12 @@
         "update_from_contact": "从联系人更新",
         "wechat": "微信",
         "latest_submission": "最新提交",
-        "refill_hint": "勾选某封 eDM，嘉宾即可再次提交该封的 RSVP 表格；每封在下次提交后会自动关闭。"
+        "refill_hint": "勾选某封 eDM，嘉宾即可再次提交该封的 RSVP 表格；每封在下次提交后会自动关闭。",
+        "full_name": "全名",
+        "bio": "简介",
+        "main_qr_label": "主宾 QR 标签",
+        "plus_qr_label": "同行宾客 QR 标签",
+        "source_no": "来源编号"
       },
       "event_dashboard": {
         "archive": "归档",
@@ -157,7 +163,37 @@
         "preview": "预览",
         "re_send": "重新发送",
         "send": "发送",
-        "status": "状态"
+        "status": "状态",
+        "copy_rsvp_link": "复制 RSVP 链接",
+        "rsvp_link_copied": "已复制 RSVP 链接",
+        "copy_link_manually": "选取并复制链接",
+        "rsvp_link_failed": "无法生成 RSVP 链接"
+      },
+      "event_import": {
+        "sheet_list_help": "Excel 工作表默认以表名作为宾客名单；如有名单名称字段，则按每行分配。名单名称不得留空，来源编号在同一名单内必须唯一。",
+        "csv_file": "CSV / Excel 文件",
+        "upload_one_csv_for_the_whole_event": "为整个活动上传 CSV 或 Excel 工作簿。"
+      },
+      "guest_import": {
+        "csv_file": "CSV / Excel 文件"
+      },
+      "guest_lists": {
+        "delete_selected": "删除所选名单",
+        "delete_selected_confirm": "删除所选来宾名单及其所有来宾？",
+        "select_lists": "选取来宾名单",
+        "deleting_selected": "正在删除来宾名单",
+        "deletion_summary": "本轮已删除 {completed} 个名单及 {trashed} 位来宾。"
+      },
+      "primary_guest": {
+        "manage": "主要来宾",
+        "managed": "此关系由 RSVP 回复管理，请通过该回复编辑同行来宾。",
+        "unlink": "解除主要来宾链接",
+        "search": "搜索活动来宾",
+        "select": "设置主要来宾",
+        "no_results": "搜索此活动的主要来宾。本页没有符合的主要来宾。",
+        "back": "返回",
+        "previous": "上一页",
+        "next": "下一页"
       }
     }
   }

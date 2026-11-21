@@ -52,6 +52,7 @@
     { "key": "max_guests_per_list", "label": "Guests per guest list", "description": "Guests in a single guest list, including imports.", "page_type": "guest", "scope": "per_pointer", "pointer_key": "mail_list" }
   ],
   "assets": [
+    { "path": "/assets/copy-rsvp-link.js", "label": "Copy a guest RSVP link" },
     { "path": "/assets/event-new.js", "label": "New event auto slug" },
     { "path": "/assets/editor-scroll.js", "label": "Plugin editor scroll restoration" },
     { "path": "/assets/all-guests-embedded.js", "label": "Progressive all-guests table rendering" },
@@ -65,12 +66,12 @@
   "editViews": ["edm", "guest"],
   "newViews": ["event"],
   "contentTypes": {
-    "readTypes": ["contact"],
+    "readTypes": ["contact", "email_quality"],
     "writeTypes": ["contact"],
     "publishLect": {
       "guest": {
         "keep": [
-          "name", "first_name", "last_name", "prefix", "zh_hant_name", "zh_hans_name",
+          "name", "first_name", "last_name", "display_name", "bio", "prefix", "zh_hant_name", "zh_hans_name",
           "email", "organization", "job_title", "status", "plus_guests",
           "prefer_language", "refill", "not_send", "response"
         ]
@@ -94,6 +95,7 @@
       "guest": [
         "*mail_list",
         "*contact",
+        "@display_name", "@bio:textarea",
         "@picture:picture", 
         "@email:email", 
         "@primary_guest", 
@@ -107,9 +109,11 @@
         "@rsvp_code", 
         "@status", 
         "@checkin_remark", 
-        "@qrcode_remark", 
+        "@qrcode_remark",
+        "@qrcode_label",
         "@not_send", 
         "@no",
+        "@source_no",
         "@prefix", 
         "@prefer_language", 
         "@zh_hant_name", 
@@ -125,6 +129,7 @@
         "name", 
         "last_name",
         {
+          "plus_one_qrcode": ["@label"],
           "response": ["@status", "@date", "@message"],
           "checkin": ["@status", "@date", "@message"],
           "sent_edm": ["@edm", "@date", "@message"],
@@ -139,7 +144,7 @@
         "@button_color", "@button_text_color", "@headline_font_size", "@headline_padding",
         "@table_padding", "@paragraph_bottom_margin",
         "*event", "@sender", "@reply_to", "@bcc",
-        "subject", "heading", "@featured_image:picture", "body:richtext/md", "landing_subject", "date_text", "time",
+        "subject", "sms_text:textarea", "heading", "@featured_image:picture", "body:richtext/md", "landing_subject", "date_text", "time",
         "address_1", "address_2", "address_3",
         "thankyou_heading:text", "thankyou_body:richtext/md", "@thankyou_picture:picture",
         "decline_heading:text", "decline_body:richtext/md",

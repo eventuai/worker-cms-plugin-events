@@ -202,3 +202,78 @@ to top up.
 
 `controller/admin/{Event,Lead,RSVP,Edm}.mjs`, `controller/{RSVP,QRCode,Cron}.mjs`,
 `config/cms.mjs`, `config/mail.mjs`.
+
+## Guest profiles and eDM recipients
+
+Guests have a full page name plus separate display name and bio. The guest editor
+uses one editable full-name field; CSV exports retain `name` and add resolved
+`first_name`, `last_name`, `display_name` and `bio` columns. Name splitting follows
+the legacy multilingual/title/compound-surname rules. Imports preserve multiline
+bios. Contact add/refresh copies the first weighted nickname, bio, split names
+and effective primary eDM address; empty contact profiles do not erase guest
+nicknames or bios. `{{display_name}}` falls back to the guest's full name in eDMs.
+
+The contacts plugin owns the `primary_email` preference. Recipient resolution
+accepts a selection only while it belongs to the contact, otherwise falling back
+to personal, work, general work, then assistant email. Existing guests remain
+snapshots: use **Update from contact** to apply a changed primary address/profile.
+
+Enable **CC assistants** on an eDM to send CC through the immediate, queue and
+SES paths. For linked contacts, current assistant addresses are resolved at send
+time so old spouse-inclusive snapshots cannot be delivered. Addresses are
+validated and deduplicated against the recipient. An unreadable linked contact
+blocks CC-enabled sending rather than using stale addresses. Unlinked guests
+retain explicitly entered guest CC addresses. Queued list blasts batch-read
+linked contacts rather than issuing a lookup per guest.
+
+Refresh the plugin manifests after deployment so the CMS sees the new profile
+fields and publish projection. This change does not require a new JavaScript
+asset approval. Public RSVP form token presentation remains owned by worker-rsvp.
+
+## RSVP links, response chronology and QR captions
+
+**Copy RSVP Link** appears in each guest-list row once an EDM is selected,
+including for guests without email. It uses the guest's preferred language and
+the same signed URL as email. Preparing a link publishes the event, list, EDM
+and guest first; it does not send mail or change invitation history. The action
+requires email-management access and is disabled for archived events. Without
+clipboard access or the approved script, a manual-copy input/page remains usable.
+
+Guest Responses sorts confirmed/declined response history by normalized UTC
+reply timestamps. Check-ins and contact-refresh status copies do not reorder an
+existing reply. Guests without dated reply history fall back to their update
+date; unknown dates sort last. Dates display in the CMS timezone.
+
+In the guest editor, **Main guest QR label** sets `qrcode_label`; each remaining
+plus guest has an indexed **Plus guest QR label** (`plus_one_qrcode[].label`).
+Labels override the ticket's organization caption without changing the scan
+payload. Blank labels restore the usual caption. Main and plus tickets render
+these labels in SVG/PNG and in the EDM QR block, with UTF-8 support. Ticket image
+URLs use content revisions so caption edits cannot reuse a stale image even
+within the same timestamp second. When an RSVP creates an independent named
+companion, its initial slot label is copied to its own main QR label; subsequent
+edits use that companion's guest editor.
+
+After deploying, refresh the events manifest for the fields and asset declaration,
+then approve `/assets/copy-rsvp-link.js` under the plugin's Assets settings to
+enable one-click clipboard copying. The manual-copy fallback works before approval.
+
+## Guest import compatibility
+
+Guest-list and event imports accept CSV, XLSX and XLS files. Event imports read every populated sheet: a guest-list column selects the destination, otherwise the sheet name becomes the list name. Sheets targeting the same list are combined. Formatted source numbers retain leading zeros; contact-ID-only rows resolve their names from linked contacts.
+
+`Source No.` is stored and exported as `source_no`. Imports match source numbers before email/name fallback and reconcile explicit guest/contact identifiers. Duplicate source numbers within a list, ambiguous existing matches, conflicting identifiers and duplicate list names stop the import before writes. Event imports validate every destination list before creating lists or guests. A source-matched name change updates the existing guest while preserving RSVP and check-in history.
+
+Uploads are limited to 10 MB, 100 sheets, 50,000 rows per workbook and 512 columns per sheet; normalized preview data is capped at 20 MB. Contact workbook and UTF-8 vCard compatibility lives in the import-export plugin, reached through the contacts plugin's import links.
+
+## Restored staff operations
+
+The event guest-list screen supports selecting and deleting multiple lists. It checks every selected list against the event and protects Adhoc before writes. Guests are trashed before their list, in bounded passes with continuation and a manual retry when a pass makes no progress. Archived events and users without delete permission cannot run the action.
+
+EDMs include a localized `sms_text` textarea using the normal CMS save contract and language fallback placeholder. This restores composition only; no SMS provider or sending action is introduced.
+
+## Primary guests and verified email quality
+
+Saved guests have a **Primary guest** action. Search the event's main guests, select one across its guest lists, or clear a manual link. The action rejects other events, self-links, companion chains, dependent guests, archived events and stale selections; RSVP-managed companion relationships remain managed by their response. Activity and RSVP/check-in history are preserved. Search uses paginated CMS matching rather than local name filtering.
+
+Guest-list badges use the Contacts plugin's per-email `email_quality` records. Good/risky auto-send groups use actual verification when available (invalid addresses are excluded); addresses without a record retain syntax-based classification. This requires a refreshed Events manifest with the `email_quality` read delegation and the refreshed Contacts manifest that registers the draft-only quality type.

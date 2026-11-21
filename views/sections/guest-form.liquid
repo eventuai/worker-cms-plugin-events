@@ -1,3 +1,4 @@
+{% if primaryGuestHref != blank %}<p class="mb-4"><a class="text-indigo-600 text-sm font-semibold" href="{{ primaryGuestHref }}">{{ "events.views.primary_guest.manage" | t }}</a></p>{% endif %}
 <div class="flex items-center justify-between gap-4 mb-4" style="max-width:48rem">
   <div>
     <a class="inline-block text-xs text-gray-500 mb-1 hover:text-indigo-700" href="{{ listHref }}">← {{ listName }}</a>
@@ -114,6 +115,9 @@
               <span class="text-sm font-semibold text-gray-900">{% if plus.name != blank %}{{ plus.name }}{% else %}{{ "events.views.guest_form.unnamed_plus_guest" | t }}{% endif %}</span>
             </div>
             {% if plus.organization != blank %}<p class="mt-1 pl-8 text-sm text-gray-600">{{ plus.organization }}</p>{% endif %}
+            <label class="block mt-3 text-sm text-gray-700" for="plus-qr-label-{{ plus.index }}">{{ "events.views.guest_form.plus_qr_label" | t }} {{ plus.number }}</label>
+            <input type="hidden" name=".plus_one_qrcode[{{ plus.index }}]@_weight" value="{{ plus.index }}">
+            <input id="plus-qr-label-{{ plus.index }}" class="block w-full mt-2 px-3 py-2 border border-gray-300 rounded-lg text-sm" type="text" name=".plus_one_qrcode[{{ plus.index }}]@label" value="{{ plus.qrLabel }}">
             {% if plus.answers.size > 0 %}
               <dl class="mt-3 grid grid-cols-1 gap-2 pl-8 sm:grid-cols-2">
                 {% for answer in plus.answers %}

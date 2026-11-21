@@ -144,6 +144,7 @@ describe('plugin contract', () => {
         { value: 'events:checkin', label: 'Events: check in guests' },
       ],
       assets: [
+        { path: '/assets/copy-rsvp-link.js', label: 'Copy a guest RSVP link' },
         { path: '/assets/event-new.js', label: 'New event auto slug' },
         { path: '/assets/editor-scroll.js', label: 'Plugin editor scroll restoration' },
         { path: '/assets/all-guests-embedded.js', label: 'Progressive all-guests table rendering' },
@@ -3068,9 +3069,9 @@ describe('EDM edit view (plugin-rendered page editor)', () => {
     expect(html).toContain('name="*contact" value="200"');
     expect(html).toContain('name="@picture"');
     expect(html).toContain('value="/media/pictures/ada.jpg"');
-    expect(html).toContain('name="@primary_guest"');
-    expect(html).toContain('>Primary guest ID</span>');
-    expect(html).toContain('value="123"');
+    expect(html).not.toContain('name="@primary_guest"');
+    expect(html).toContain('/admin/plugins/events/rsvp/8/guests/9/primary-guest');
+    expect(html).toContain('Guest 123');
     expect(html).toContain('name="@max_main_checkin"');
     expect(html).toContain('value="2"');
     expect(html).toContain('name="@nationality"');
@@ -3105,7 +3106,9 @@ describe('EDM edit view (plugin-rendered page editor)', () => {
     expect(html).toContain('href="/admin/plugins/events/rsvp/8/guests/9/qrcode"');
     expect(html).toContain('href="/admin/plugins/events/rsvp/8/guests/9/qrcode.png" download');
     expect(html).toContain('Open full QR ticket');
-    expect(html).toContain('name=".last_name|mis"');
+    expect(html).not.toContain('name=".last_name|mis"');
+    expect(html).toContain('name="@display_name"');
+    expect(html).toContain('name="@bio"');
     expect(html).toContain('Additional information');
     expect(html).toContain('name="@rsvp_custom_diet"');
     expect(html).toContain('<option value="vegan" selected>Vegan</option>');
@@ -3953,6 +3956,7 @@ describe('event tooling (reorder, import, all-guests, QR)', () => {
       id: 200, page_type: 'contact', name: 'Ada Lovelace',
       lect: {
         first_name: { en: 'Ada' }, last_name: { en: 'Lovelace' }, prefix: 'Ms', nationality: 'GB', prefer_language: 'en',
+        primary_email: 'ADA@WORK.IO', nickname: [{ name: 'Later', _weight: 3 }, { name: 'Countess', _weight: 1 }], bio: { en: 'First programmer.\n\nWriter.' }, spouse: [{ email: 'spouse@ada.io' }],
         position: [{ organization_name: { en: 'Analytical Engines' }, title: { en: 'Engineer' }, email: 'ada@work.io', direct_phone: '+44 20 7946 0000' }],
         email: [{ email: 'ada@primary.io' }],
         assistant: [{ email: 'pa@ada.io' }],
@@ -3981,7 +3985,11 @@ describe('event tooling (reorder, import, all-guests, QR)', () => {
     expect(updateBody?.name).toBe('Ada Lovelace');
     expect(updateBody?.lect).toMatchObject({
       name: { en: 'Ada Lovelace' },
-      email: 'ada@primary.io', // email[] wins over position email
+      email: 'ada@work.io', // explicit primary selection wins over personal email
+      display_name: 'Countess',
+      bio: 'First programmer.\n\nWriter.',
+      first_name: { en: 'Ada' },
+      last_name: { en: 'Lovelace' },
       phone: '+44 20 7946 0000',
       cc: 'pa@ada.io',
       organization: 'Analytical Engines',
@@ -4263,7 +4271,7 @@ describe('RSVP EDM sending (guest-list controls)', () => {
 
   it('sends the EDM to one guest and records it as sent', async () => {
     const captured: { put?: RequestInit; published?: number[][] } = {};
-    vi.stubGlobal('fetch', rsvpEdmFetch(captured));
+    vi.stubGlobal('fetch', rsvpEdmFetch(captured, false, { cc: 'pa@example.com,ADA@example.com,PA@example.com,invalid' }, { cc_enable: 'yes' }));
     const sent: Record<string, unknown>[] = [];
     const EMAIL = { send: vi.fn(async (m: Record<string, unknown>) => { sent.push(m); }) };
 
@@ -4275,7 +4283,7 @@ describe('RSVP EDM sending (guest-list controls)', () => {
     expect(response.status).toBe(302);
     expect(captured.published).toEqual([[7, 8, 50, 55]]);
     expect(EMAIL.send).toHaveBeenCalledTimes(1);
-    expect(sent[0]).toMatchObject({ to: 'ada@example.com' });
+    expect(sent[0]).toMatchObject({ to: 'ada@example.com', cc: ['pa@example.com'] });
     // A structured record survives CMS lect normalization, drives Activity,
     // and makes the button flip to "Re-send" on the next page render.
     expect(JSON.parse(String(captured.put?.body))).toMatchObject({ lect: { sent_edm: [{
@@ -4330,6 +4338,21 @@ describe('RSVP EDM sending (guest-list controls)', () => {
     expect(JSON.parse(String(captured.put?.body))).toMatchObject({
       lect: { _pointers: { event: '7', edm: '' } },
     });
+  });
+
+  it.each([
+    { email: 'ada@example.com', status: 'invalid', sends: 0 },
+    { email: 'info@example.com', status: 'verified', sends: 1 },
+  ])('uses actual per-email quality for auto-send: $status', async ({ email, status, sends }) => {
+    const EMAIL = { send: vi.fn(async () => {}) };
+    const base = rsvpEdmFetch({}, false, { email });
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/__cms/pages' && url.searchParams.get('page_type') === 'email_quality') return Response.json({ pages: [{ id: 90, page_type: 'email_quality', name: email, lect: { email, status } }], total: 1 });
+      return base(input, init);
+    }));
+    const response = await plugin.fetch(request('/__plugin/admin/rsvp/8/send-edm?quality=good', { method: 'POST', headers: { 'x-plugin-secret': 'shared-secret' } }), env({ CMS_URL: 'https://cms.test', PLUGIN_SECRET: 'shared-secret', EMAIL, EMAIL_FROM: 'noreply@example.com' }));
+    expect(response.status).toBe(302); expect(EMAIL.send).toHaveBeenCalledTimes(sends);
   });
 
   it('auto-sends to good-quality guests and skips others', async () => {
@@ -4511,7 +4534,7 @@ describe('RSVP EDM sending (guest-list controls)', () => {
 
   it('publishes every recipient context before queueing a guest-list blast', async () => {
     const captured: { published?: number[][] } = {};
-    vi.stubGlobal('fetch', rsvpEdmFetch(captured));
+    vi.stubGlobal('fetch', rsvpEdmFetch(captured, false, { cc: 'pa@example.com' }, { cc_enable: 'yes' }));
     const sendBatch = vi.fn(async (_messages: Array<{ body: Record<string, unknown> }>) => undefined);
 
     const response = await plugin.fetch(request('/__plugin/admin/edm/50/send-list', {
@@ -4529,6 +4552,7 @@ describe('RSVP EDM sending (guest-list controls)', () => {
     expect(captured.published).toEqual([[7, 8, 50, 55]]);
     expect(sendBatch).toHaveBeenCalledTimes(1);
     expect(sendBatch.mock.calls[0][0]).toHaveLength(1);
+    expect(sendBatch.mock.calls[0][0][0].body.cc).toEqual(['pa@example.com']);
   });
 
   it('renders a guest-specific signed check-in QR in an EDM', async () => {

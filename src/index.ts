@@ -1,3 +1,6 @@
+import { bulkDeleteGuestLists } from './bulk-guest-lists';
+import { ImportValidationError } from './import-upload';
+import { latestGuestResponseDate } from './guest-response';
 // ============================================================
 // Worker CMS plugin — "events" suite.
 //
@@ -445,6 +448,10 @@ async function handleAdmin(request: Request, env: PluginEnv, url: URL, ctx?: Exe
       if (event.page_type === 'event' && isArchived(event.lect)) return archivedEventImmutable();
     }
 
+    if (eventId && sub === 'delete-guest-lists' && request.method === 'POST') {
+      if (!access.canDelete) return forbidden();
+      return await bulkDeleteGuestLists(request, cms, env.VIEWS, eventId, jsonOnly);
+    }
     if (eventId && sub === 'adhoc-checkin') {
       if (!access.canCheckIn) return forbidden();
       if (request.method === 'POST') return await adhocCheckinSubmit(cms, eventId, request);
@@ -510,6 +517,7 @@ async function handleAdmin(request: Request, env: PluginEnv, url: URL, ctx?: Exe
     if (eventId) return await eventDashboard(cms, env.VIEWS, eventId, url, jsonOnly, access);
     return await eventsList(cms, env.VIEWS, url, jsonOnly, access);
   } catch (error) {
+    if (error instanceof ImportValidationError) return errorPanel(env.VIEWS, error.message, false, wantsJson(url));
     if (error instanceof CmsApiError) {
       // The host rejects creates that would cross an admin-configured quota
       // (Plugins → Limits) with 409 limit_exceeded. Nothing was written.
@@ -1039,6 +1047,8 @@ async function eventDashboard(cms: CmsClient, views: Fetcher, eventId: number, u
     newEdmHref: canManageEmail && mutable ? `${ADMIN_BASE}/edm/new?event_id=${eventId}` : '',
     // Guest Responses section.
     responses: pagedResponses,
+    responseDateOptions: { dateStyle: 'medium' },
+    responseTimeOptions: { timeStyle: 'short' },
     responsesTotal,
     responsesPage,
     responsesTotalPages,
@@ -1075,7 +1085,7 @@ function colorTagOptions(): Array<{ value: string; labelKey: string }> {
 /** A guest counts as a "response" once they've confirmed or declined. */
 function hasResponded(guest: CmsPage): boolean {
   const status = (attr(guest.lect, 'status') || '').trim().toLowerCase();
-  return status === 'confirmed' || status === 'declined';
+  return status === 'confirmed' || status === 'declined' || status === 'decline';
 }
 
 interface ResponseRow {
@@ -1091,31 +1101,21 @@ interface ResponseRow {
 }
 
 function responseRow(list: CmsPage, guest: CmsPage, editable = true): ResponseRow {
-  const date = latestResponseDate(guest);
+  const date = latestGuestResponseDate(guest);
   const clean = date.replace('T', ' ').replace('Z', '');
+  const rawStatus = attr(guest.lect, 'status').trim().toLowerCase();
+  const status = rawStatus === 'decline' ? 'declined' : rawStatus;
   return {
     date,
     dateLabel: clean.slice(0, 10),
     timeLabel: clean.slice(11, 16),
     name: guest.name || localized(guest.lect, 'name'),
     contact: attr(guest.lect, 'email') || attr(guest.lect, 'phone'),
-    status: (attr(guest.lect, 'status') || '').trim().toLowerCase(),
-    statusKey: `events.views.event_dashboard.status_${(attr(guest.lect, 'status') || '').trim().toLowerCase()}`,
+    status,
+    statusKey: `events.views.event_dashboard.status_${status}`,
     checkedIn: checkins(guest.lect).length > 0,
     href: editable ? `/admin/pages/${guest.id}/edit?return_to=${encodeURIComponent(`${ADMIN_BASE}/rsvp/${list.id}`)}` : '',
   };
-}
-
-/** Most recent activity date for a guest: latest of checkin or response item dates, falling back to page updated_at. */
-function latestResponseDate(guest: CmsPage): string {
-  const dates = [
-    ...checkins(guest.lect),
-    ...items(guest.lect, 'response'),
-  ]
-    .map((entry) => String(entry.date ?? ''))
-    .filter(Boolean)
-    .sort();
-  return dates[dates.length - 1] ?? guest.updated_at;
 }
 
 async function adhocCheckinForm(cms: CmsClient, views: Fetcher, eventId: number, jsonOnly = false): Promise<Response> {

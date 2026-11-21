@@ -59,7 +59,8 @@
         "set_the_sender_email_above_and_save_before_sending_a_test": "Set the sender email above and save before sending a test.",
         "styling": "Styling",
         "test_example_com": "test@example.com",
-        "language": "Language"
+        "language": "Language",
+        "sms_text_help": "SMS composition text for this language. SMS delivery is not configured here."
       },
       "edm_form": {
         "create_and_edit": "Create and edit",
@@ -240,14 +241,15 @@
         "will_create": "Will create"
       },
       "event_import": {
-        "csv_file": "CSV file",
+        "csv_file": "CSV / Excel file",
         "import_guests": "Import guests",
         "preview_import": "Preview import",
-        "reading_csv": "Reading CSV",
+        "reading_csv": "Reading file",
         "and_check_in_columns": "and check-in columns.",
         "column_routes_each_row": "column routes each row to that guest list.",
         "recognised_columns_include": "Recognised columns include",
-        "upload_one_csv_for_the_whole_event": "Upload one CSV for the whole event. A"
+        "upload_one_csv_for_the_whole_event": "Upload a CSV or Excel workbook for the whole event. A",
+        "sheet_list_help": "Excel sheets use their sheet name as the guest list unless a list-name column is supplied. Explicit list names must not be blank. Source No. is unique within each list."
       },
       "event_new": {
         "cancel": "Cancel",
@@ -381,7 +383,12 @@
         "update_from_contact": "Update from contact",
         "wechat": "WeChat",
         "latest_submission": "Latest submission",
-        "refill_hint": "Tick an eDM to let the guest submit its RSVP form once more. Each ticked eDM closes again after its next submission."
+        "refill_hint": "Tick an eDM to let the guest submit its RSVP form once more. Each ticked eDM closes again after its next submission.",
+        "full_name": "Full name",
+        "bio": "Bio",
+        "main_qr_label": "Main guest QR label",
+        "plus_qr_label": "Plus guest QR label",
+        "source_no": "Source No."
       },
       "guest_import_conflict": {
         "assign_new_ids_and_continue": "Assign new IDs and continue",
@@ -418,10 +425,10 @@
         "this_pass_could_not_apply_any_records_press_continue_import_to_retry_if_": "This pass could not apply any records. Press “Continue import” to retry; if it keeps stopping here, split the file into smaller parts and import them one at a time."
       },
       "guest_import": {
-        "csv_file": "CSV file",
+        "csv_file": "CSV / Excel file",
         "import_guests": "Import guests",
         "preview_import": "Preview import",
-        "reading_csv": "Reading CSV",
+        "reading_csv": "Reading file",
         "supported_columns_name_last_name_email_phone_organization_job_title_plus": "Supported columns: name, last_name, email, phone, organization, job_title, plus_guests, status, prefer_language, cc, remarks, checkin_status, checkin_date, checkin_message. You'll see a preview to confirm before anything is created."
       },
       "guest_list_contacts": {
@@ -498,7 +505,12 @@
         "guest_list": "Guest list",
         "new_guest_list": "New guest list",
         "no_guest_lists_yet_create_one_to_begin_inviting_guests": "No guest lists yet. Create one to begin inviting guests.",
-        "this_event_is_archived_its_guest_lists_and_guests_are_read_only": "This event is archived. Its guest lists and guests are read-only."
+        "this_event_is_archived_its_guest_lists_and_guests_are_read_only": "This event is archived. Its guest lists and guests are read-only.",
+        "delete_selected": "Delete selected lists",
+        "delete_selected_confirm": "Delete the selected guest lists and all their guests?",
+        "select_lists": "Select guest lists",
+        "deleting_selected": "Deleting guest lists",
+        "deletion_summary": "Deleted {completed} list(s) and {trashed} guest(s) in this pass."
       },
       "guest_qr": {
         "badge_pairing": "Badge pairing",
@@ -536,7 +548,11 @@
         "re_send": "Re-send",
         "risky": "risky",
         "send": "Send",
-        "status": "Status"
+        "status": "Status",
+        "copy_rsvp_link": "Copy RSVP Link",
+        "rsvp_link_copied": "RSVP link copied",
+        "copy_link_manually": "Select the link and copy it",
+        "rsvp_link_failed": "Unable to prepare the RSVP link"
       },
       "guests": {
         "email": "Email",
@@ -716,6 +732,17 @@
         "sessions": "Sessions",
         "starts": "Starts",
         "this_event_has_no_sessions_yet": "This event has no sessions yet."
+      },
+      "primary_guest": {
+        "manage": "Primary guest",
+        "managed": "Managed by the RSVP response. Edit companion details through that response.",
+        "unlink": "Remove primary guest link",
+        "search": "Search event guests",
+        "select": "Set primary guest",
+        "no_results": "Search for a main guest in this event. No matching main guests on this page.",
+        "back": "Back",
+        "previous": "Previous",
+        "next": "Next"
       }
     }
   }

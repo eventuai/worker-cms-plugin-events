@@ -1,3 +1,10 @@
+import { primaryGuestWorkflow } from './primary-guests';
+import { readEmailQuality, qualityDelivery, qualityEmail, qualityStatus } from './email-quality-records';
+import { ImportValidationError, readImportSheets, sheetObjects, objectsCsv } from './import-upload';
+import { guestIdentityMatcher, incomingSourceNo, storedSourceNo, validateSourceNumbers } from './guest-import-identity';
+import { qrCaption, qrImageRevision } from './qr-labels';
+import { primaryEdmEmail, assistantCcEmails } from './contact-email';
+import { guestExportNames } from './guest-name';
 import {
   CmsClient,
   CmsApiError,
@@ -22,6 +29,7 @@ import { materializedCompanionLinks, plusGuestDetails, type PlusGuestDetail } fr
 import {
   emailQuality,
   guestWasSentEdm,
+  guestRsvpUrl,
   previewEdmForGuest,
   publishRsvpContext,
   sendEdmToGuest,
@@ -94,12 +102,12 @@ export async function guestsByMailList(cms: CmsClient, lists: CmsPage[], q = '')
 
 /** Guest value fields the import compares and can add/update on an existing guest. */
 const IMPORT_FIELDS = [
-  'last_name', 'email', 'phone', 'organization', 'job_title',
+  'source_no', 'no', 'zh_hant_name', 'zh_hans_name', 'first_name', 'last_name', 'display_name', 'bio', 'email', 'phone', 'organization', 'job_title',
   'plus_guests', 'status', 'prefer_language', 'cc', 'remarks', 'paired_qrcode',
 ] as const;
 
 const IMPORT_FIELD_LABELS: Record<string, string> = {
-  last_name: 'Last name', email: 'Email', phone: 'Phone', organization: 'Organisation',
+  source_no: 'Source No.', no: 'Guest number', zh_hant_name: 'Traditional Chinese name', zh_hans_name: 'Simplified Chinese name', first_name: 'First name', display_name: 'Display name', bio: 'Bio', last_name: 'Last name', email: 'Email', phone: 'Phone', organization: 'Organisation',
   job_title: 'Job title', plus_guests: 'Plus guests', status: 'Status',
   prefer_language: 'Language', cc: 'CC', remarks: 'Remarks', paired_qrcode: 'Paired badge QR code', checked_in: 'Check-in',
 };
@@ -341,6 +349,10 @@ export async function handleRsvpAdmin(
   if (segments[1] === 'guests') {
     const guestId = pageId(segments[2]);
     if (!guestId) return new Response('not found', { status: 404 });
+    if (segments[3] === 'primary-guest') {
+      if (!canEdit) return forbidden();
+      return primaryGuestWorkflow(request, cms, views, listId, guestId, jsonOnly);
+    }
     if (segments[3] === 'delete' && request.method === 'POST') {
       if (!canDelete) return forbidden();
       return deleteGuest(cms, listId, guestId);
@@ -368,6 +380,10 @@ export async function handleRsvpAdmin(
     if (segments[3] === 'update-from-contact' && request.method === 'POST') {
       if (!canEdit) return forbidden();
       return updateGuestFromContact(cms, listId, guestId);
+    }
+    if (segments[3] === 'rsvp-link' && request.method === 'POST') {
+      if (!canManageEmail) return forbidden();
+      return copyGuestRsvpLink(request, cms, views, env, listId, guestId);
     }
     if (segments[3] === 'send' && request.method === 'POST') {
       if (!canManageEmail) return forbidden();
@@ -496,6 +512,7 @@ export async function eventGuestLists(cms: CmsClient, views: Fetcher, eventId: n
     newHref: canEdit && !archived ? `${ADMIN_BASE}/rsvp/new?event_id=${eventId}` : '',
     reorderAction: canEdit && !archived ? CMS_BATCH_WEIGHT_ACTION : '',
     reorderEventId: eventId,
+    bulkDeleteAction: (access?.canDelete ?? true) && !archived ? `${ADMIN_BASE}/events/${eventId}/delete-guest-lists` : '',
     lists: sortByWeight(pages).map((list) => ({ ...guestListRow(list, event, access), id: list.id })),
   }, jsonOnly);
 }
@@ -627,6 +644,7 @@ async function guestList(cms: CmsClient, views: Fetcher, listId: number, url: UR
   const selectedCustomFieldParam = url.searchParams.get('cf')?.trim() ?? '';
   const selectedCustomField = customFields.find((field) => field.key === selectedCustomFieldParam || field.legacyKey === selectedCustomFieldParam) ?? null;
 
+  const qualityRecords = await readEmailQuality(cms, guests.map(guest => attr(guest.lect, 'email')));
   return adminView(views, `${context.list.name} — RSVP`, 'guest-list', {
     eventName: context.event?.name ?? 'Event',
     eventHref: context.event ? `${ADMIN_BASE}/events/${context.event.id}` : `${ADMIN_BASE}/rsvp`,
@@ -674,7 +692,7 @@ async function guestList(cms: CmsClient, views: Fetcher, listId: number, url: UR
     hasCustomFields: customFields.length > 0,
     selectedCustomFieldKey: selectedCustomField?.key ?? '',
     total: noFilter ? pages.length : filteredGuests.length,
-    guests: guests.map((guest) => guestRow(guest, listId, canManageEmail && mutable && hasEdm ? selectedEdm!.id : null, selectedCustomField, '', q, access, archived)),
+    guests: guests.map((guest) => guestRow(guest, listId, canManageEmail && mutable && hasEdm ? selectedEdm!.id : null, selectedCustomField, '', q, access, archived, qualityRecords.get(qualityEmail(attr(guest.lect, 'email'))))),
   }, jsonOnly);
 }
 
@@ -730,7 +748,7 @@ async function guestFormView(
     guest ? openRefillScopes(guest.lect) : new Set<string>(),
   );
   const activity = guest ? guestActivity(guest, guestEdmPages, responseHistorySections) : [];
-  const plusGuests = guest ? plusGuestDetails(guest.lect) : [];
+  const plusGuests = guest ? plusGuestDetails(guest.lect).map(detail => ({ ...detail, qrLabel: attr(items(guest.lect, 'plus_one_qrcode')[detail.index] ?? {}, 'label') })) : [];
   const linkedCompanions = guest ? materializedCompanionLinks(guest.lect).map((companion) => ({
     ...companion,
     editHref: guestEditHref(companion.guestId, listId, guestEditHref(guest.id, listId)),
@@ -773,6 +791,7 @@ async function guestFormView(
       name: attr(guest?.lect ?? {}, 'primary_guest_name') || `Guest ${values.primary_guest}`,
       editHref: guest ? guestEditHref(companionPrimaryId, listId, guestEditHref(guest.id, listId)) : '',
     } : null,
+    primaryGuestHref: guest && !readOnly ? `${ADMIN_BASE}/rsvp/${listId}/guests/${guest.id}/primary-guest` : '',
     companionAnswers,
     hasCompanionAnswers: companionAnswers.length > 0,
     noteFields: guestNoteFields(values),
@@ -788,7 +807,7 @@ async function guestFormView(
     guestQrPayload: inlineQrTicket?.payload ?? '',
     guestQrSvg: inlineQrTicket?.svg ?? '',
     guestQrPngSrc: guest
-      ? `${ADMIN_BASE}/rsvp/${listId}/guests/${guest.id}/qrcode.png${guest.updated_at ? `?r=${encodeURIComponent(guest.updated_at)}` : ''}`
+      ? `${ADMIN_BASE}/rsvp/${listId}/guests/${guest.id}/qrcode.png${qrImageRevision(guest, inlineQrTicket!.svg)}`
       : '',
     updateFromContactAction: guest && !readOnly && guestContactId(guest)
       ? `${ADMIN_BASE}/rsvp/${listId}/guests/${guest.id}/update-from-contact`
@@ -927,12 +946,40 @@ async function sendGuestEdm(request: Request, cms: CmsClient, views: Fetcher, en
     note: `Send EDM ${edm.id}`,
   });
   try {
-    await sendEdmToGuest(views, env, edm, context.eventId, listId, guest);
+    await sendEdmToGuest(cms, views, env, edm, context.eventId, listId, guest);
     await recordSentEdm(cms, guest, edm);
   } catch (error) {
     return listFlash(listId, error instanceof Error ? error.message : 'Unable to send email', returnTo);
   }
   return listFlash(listId, `Email sent to ${attr(guest.lect, 'email')}`, returnTo);
+}
+
+/** Explicit POST because ensuring the public form is usable publishes its context. No email is queued. */
+async function copyGuestRsvpLink(request: Request, cms: CmsClient, views: Fetcher, env: EdmEnv, listId: number, guestId: number): Promise<Response> {
+  const json = wantsJsonResponse(request);
+  try {
+    const context = await guestListContext(cms, listId);
+    if (!context?.eventId) throw new Error('Guest list is not linked to a valid event');
+    if (eventIsArchived(context.event)) return archivedEventImmutable();
+    const edm = await resolveListEdm(cms, context.list);
+    if (!edm) throw new Error('Select an EDM for this guest list first');
+    const guest = await cms.get(guestId);
+    const link = await guestRsvpUrl(env, context.eventId, listId, guest, edm.id);
+    if (!link) throw new Error('Configure the public RSVP origin and signing key first');
+    await publishRsvpContext(cms, context.eventId, context.list, edm, [guest]);
+    const response = json
+      ? Response.json({ url: link })
+      : await adminView(views, 'RSVP link', 'guest-rsvp-link', { url: link, guestName: guest.name, backHref: `${ADMIN_BASE}/rsvp/${listId}` });
+    response.headers.set('cache-control', 'no-store');
+    return response;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Unable to prepare the RSVP link';
+    const response = json
+      ? Response.json({ error: message }, { status: error instanceof CmsApiError ? 502 : 400 })
+      : await adminView(views, 'RSVP link unavailable', 'error', { heading: 'RSVP link unavailable', message });
+    response.headers.set('cache-control', 'no-store');
+    return response;
+  }
 }
 
 /** Batch-sends the list's EDM to every guest of a given email quality that hasn't
@@ -945,9 +992,10 @@ async function autoSendEdm(request: Request, cms: CmsClient, views: Fetcher, env
 
   const quality = new URL(request.url).searchParams.get('quality') === 'risky' ? 'risky' : 'good';
   const guests = await cms.listAll('guest', { pointer: { key: 'mail_list', value: listId } });
+  const qualityRecords = await readEmailQuality(cms, guests.map(guest => attr(guest.lect, 'email')));
   const candidates = guests.filter((guest) => {
     const paused = truthyAttr(guest.lect, 'not_send');
-    const matches = emailQuality(attr(guest.lect, 'email')) === quality;
+    const matches = qualityDelivery(qualityRecords.get(qualityEmail(attr(guest.lect, 'email'))), emailQuality(attr(guest.lect, 'email'))) === quality;
     return !paused && matches && !guestWasSentEdm(guest, edm.id);
   });
 
@@ -964,14 +1012,14 @@ async function autoSendEdm(request: Request, cms: CmsClient, views: Fetcher, env
   let failed = 0;
   for (const guest of guests) {
     const paused = truthyAttr(guest.lect, 'not_send');
-    const matches = emailQuality(attr(guest.lect, 'email')) === quality;
+    const matches = qualityDelivery(qualityRecords.get(qualityEmail(attr(guest.lect, 'email'))), emailQuality(attr(guest.lect, 'email'))) === quality;
     // Auto-send never re-sends — the per-guest button does that explicitly.
     if (paused || !matches || guestWasSentEdm(guest, edm.id)) {
       skipped++;
       continue;
     }
     try {
-      await sendEdmToGuest(views, env, edm, context.eventId, listId, guest);
+      await sendEdmToGuest(cms, views, env, edm, context.eventId, listId, guest);
       await recordSentEdm(cms, guest, edm);
       sent++;
     } catch {
@@ -1142,6 +1190,10 @@ async function moveGuest(request: Request, cms: CmsClient, listId: number, guest
 interface ContactFields {
   name: string;
   email: string;
+  first_name: string;
+  last_name: string;
+  display_name: string;
+  bio: string;
   phone: string;
   cc: string;
   organization: string;
@@ -1162,7 +1214,7 @@ function firstItemValue(list: Array<Record<string, unknown>>, key: string): stri
 
 /**
  * Maps a contact page's lect onto the guest fields the events suite stores,
- * mirroring the legacy HelperContact precedence (other → work → general).
+ * using the contact eDM preference, with personal → work → general → assistant fallback.
  */
 export function contactToGuestFields(contact: CmsPage): ContactFields {
   const lect = contact.lect;
@@ -1174,16 +1226,19 @@ export function contactToGuestFields(contact: CmsPage): ContactFields {
     .filter(Boolean)
     .join(' ');
 
-  const email = firstItemValue(items(lect, 'email'), 'email') || attr(work, 'email') || attr(work, 'general_email');
+  const email = primaryEdmEmail(lect);
   const phone = firstItemValue(items(lect, 'phone'), 'phone') || attr(work, 'direct_phone') || attr(work, 'general_phone');
-  // CC = spouse + assistant emails.
-  const cc = [...items(lect, 'spouse'), ...items(lect, 'assistant')]
-    .map((item) => attr(item, 'email'))
-    .filter(Boolean)
-    .join(',');
+  const cc = assistantCcEmails(lect, email).join(',');
+  const nicknames = [...items(lect, 'nickname')].sort((a, b) => (Number(a._weight) || 0) - (Number(b._weight) || 0));
+  const displayName = nicknames.map(row => attr(row, 'name').trim()).find(value => value && value !== 'undefined') || '';
+  const bio = localized(lect, 'bio').trim();
 
   return {
     name,
+    first_name: [localized(lect, 'first_name'), localized(lect, 'middle_name')].filter(Boolean).join(' '),
+    last_name: localized(lect, 'last_name'),
+    display_name: displayName,
+    bio: bio === 'undefined' ? '' : bio,
     email,
     phone,
     cc,
@@ -1225,6 +1280,10 @@ async function applyContactToGuest(cms: CmsClient, guest: CmsPage): Promise<bool
     name,
     lect: {
       name: { en: name },
+      first_name: { en: fields.first_name },
+      last_name: { en: fields.last_name },
+      ...(fields.display_name ? { display_name: fields.display_name } : {}),
+      ...(fields.bio ? { bio: fields.bio } : {}),
       email: fields.email,
       phone: fields.phone,
       cc: fields.cc,
@@ -1334,6 +1393,10 @@ async function addContactsToList(request: Request, cms: CmsClient, listId: numbe
     }
     const fields = new Map<string, string>([
       ['contact', String(contact.id)],
+      ['first_name', contactFields.first_name],
+      ['last_name', contactFields.last_name],
+      ['display_name', contactFields.display_name],
+      ['bio', contactFields.bio],
       ['email', contactFields.email],
       ['phone', contactFields.phone],
       ['cc', contactFields.cc],
@@ -1414,7 +1477,7 @@ async function guestQr(cms: CmsClient, views: Fetcher, listId: number, guestId: 
   if (!ticket) return new Response('not found', { status: 404 });
   const { context, guest, payload, values } = ticket;
   const readOnly = eventIsArchived(context.event);
-  const plusGuestQrs = plusGuestQrCodes(listId, guestId, guest, values.name);
+  const plusGuestQrs = plusGuestQrCodes(listId, guestId, ticket);
   const linkedCompanionQrs = materializedCompanionLinks(guest.lect).map((companion) => ({
     ...companion,
     qrHref: `${ADMIN_BASE}/rsvp/${listId}/guests/${companion.guestId}/qrcode`,
@@ -1435,7 +1498,7 @@ async function guestQr(cms: CmsClient, views: Fetcher, listId: number, guestId: 
     // Compatibility for CMS isolates that still hold the previous immutable
     // Liquid view during the deploy-revision cache rollover.
     qrSvg: ticket.svg,
-    qrPngSrc: `${ADMIN_BASE}/rsvp/${listId}/guests/${guestId}/qrcode.png${guest.updated_at ? `?r=${encodeURIComponent(guest.updated_at)}` : ''}`,
+    qrPngSrc: `${ADMIN_BASE}/rsvp/${listId}/guests/${guestId}/qrcode.png${qrImageRevision(guest, ticket.svg)}`,
     plusGuestQrs,
     hasPlusGuestQrs: plusGuestQrs.length > 0,
     linkedCompanionQrs,
@@ -1486,7 +1549,7 @@ function plusGuestTicketSvg(
   return qrTicketSvg(payload, {
     keyword: ticket.context.event?.name ?? ticket.context.list.name,
     name: detail.name || `${ticket.values.name} — Plus guest ${detail.number}`,
-    organization: detail.organization,
+    organization: qrCaption(ticket.guest.lect, detail.index, detail.organization || (!detail.name ? `#${detail.number}` : '')),
     jobTitle: '',
     remark: `Guest of ${ticket.values.name}`,
   });
@@ -1510,7 +1573,7 @@ function buildGuestQrTicket(context: GuestListContext, guest: CmsPage, listId: n
     svg: qrTicketSvg(payload, {
       keyword: context.event?.name ?? context.list.name,
       name: values.name,
-      organization: values.organization,
+      organization: qrCaption(guest.lect, null, values.organization),
       jobTitle: values.job_title,
       remark: values.qrcode_remark,
     }),
@@ -1520,19 +1583,20 @@ function buildGuestQrTicket(context: GuestListContext, guest: CmsPage, listId: n
 function plusGuestQrCodes(
   listId: number,
   guestId: number,
-  guest: CmsPage,
-  mainGuestName: string,
+  ticket: GuestQrTicket,
 ): Array<{ label: string; organization: string; payload: string; qrSvg: string; pngSrc: string; filename: string }> {
   const rows: Array<{ label: string; organization: string; payload: string; qrSvg: string; pngSrc: string; filename: string }> = [];
+  const { guest, values } = ticket;
   for (const detail of plusGuestDetails(guest.lect)) {
     const payload = compactCheckinCode(listId, guestId, detail.index);
     const filename = `guest-${guestId}-plus-${detail.number}-qrcode.png`;
+    const svg = plusGuestTicketSvg(ticket, detail, payload);
     rows.push({
-      label: detail.name || `${mainGuestName} — Plus guest ${detail.number}`,
-      organization: detail.organization,
+      label: detail.name || `${values.name} — Plus guest ${detail.number}`,
+      organization: qrCaption(guest.lect, detail.index, detail.organization),
       payload,
-      qrSvg: qrSvg(payload, { size: 180 }),
-      pngSrc: `${ADMIN_BASE}/rsvp/${listId}/guests/${guestId}/qrcode-plus/${detail.index}.png${guest.updated_at ? `?r=${encodeURIComponent(guest.updated_at)}` : ''}`,
+      qrSvg: svg,
+      pngSrc: `${ADMIN_BASE}/rsvp/${listId}/guests/${guestId}/qrcode-plus/${detail.index}.png${qrImageRevision(guest, svg)}`,
       filename,
     });
   }
@@ -1748,8 +1812,8 @@ export async function eventGuestImport(cms: CmsClient, views: Fetcher, eventId: 
 }
 
 /**
- * Imports guests from a CSV whose `list` (or `mail_list`) column routes each row
- * to a named list — the flat equivalent of the legacy multi-sheet workbook.
+ * Imports guests from CSV or a normalized multi-sheet workbook. A list column
+ * routes individual rows; workbook sheets otherwise use their own list names.
  * Missing lists are created under the event before their guests are added.
  */
 export async function previewEventGuestImport(request: Request, cms: CmsClient, views: Fetcher, eventId: number, jsonOnly = false): Promise<Response> {
@@ -1762,8 +1826,13 @@ export async function previewEventGuestImport(request: Request, cms: CmsClient, 
     return redirect(`${ADMIN_BASE}/events/${eventId}/import`);
   }
 
-  const csv = await (file as { text(): Promise<string> }).text();
+  const csv = await guestUploadCsv(file as File, true);
   const groups = parseEventImportGroups(csv);
+  {
+    const hydrated = await resolveImportContacts(cms, groups.flatMap(group => group.guests), false);
+    let offset = 0;
+    for (const group of groups) { const size = group.guests.length; group.guests = hydrated.slice(offset, offset + size); offset += size; }
+  }
   if (!groups.length) {
     return adminView(views, `Import guests — ${event.name}`, 'event-import', {
       eventName: event.name,
@@ -1799,11 +1868,16 @@ export async function confirmEventGuestImport(request: Request, cms: CmsClient, 
   const csv = formText(form, 'csv');
   const assignNewIds = formText(form, 'assign_new_ids') === '1';
   const groups = parseEventImportGroups(csv);
+  {
+    const hydrated = await resolveImportContacts(cms, groups.flatMap(group => group.guests), false);
+    let offset = 0;
+    for (const group of groups) { const size = group.guests.length; group.guests = hydrated.slice(offset, offset + size); offset += size; }
+  }
   if (!groups.length) return redirect(`${ADMIN_BASE}/events/${eventId}/import`);
 
   // Existing lists, keyed by lower-cased name, so repeated rows reuse one list.
   const existing = await listByEvent(cms, 'mail_list', eventId);
-  const listByName = new Map(existing.map((list) => [list.name.trim().toLowerCase(), list]));
+  const listByName = importListsByName(existing);
 
   const heading = event.name;
   const confirmAction = `${ADMIN_BASE}/events/${eventId}/import/confirm`;
@@ -1829,6 +1903,10 @@ export async function confirmEventGuestImport(request: Request, cms: CmsClient, 
       pass,
       remainingLabel: `${groups.length} list(s) left`,
     });
+  }
+  for (const group of groups) {
+    const list = listByName.get(eventImportListKey(group.listName));
+    classifyImport(group.guests, list ? existingGuestsByList.get(String(list.id)) ?? [] : [], eventId, list?.id ?? 0);
   }
   let remaining = 0; // rows with pending writes in groups this pass classified
   let pendingGroups = 0; // groups this pass never got to
@@ -1925,18 +2003,22 @@ function parseEventImportGroups(text: string): EventImportGroup[] {
     const guest = importGuestFromValue(value);
     if (!guest) continue;
     guest.custom = customGuestAttrs(columns, row);
-    const listName = value('list', 'mail_list', 'guest_list', 'guest_list_name') || 'Imported';
+    const hasListColumn = ['list', 'mail_list', 'guest_list', 'guest_list_name'].some(key => columns.has(key));
+    const listName = value('list', 'mail_list', 'guest_list', 'guest_list_name') || (hasListColumn ? '' : 'Imported');
+    if (!listName) throw new ImportValidationError('A guest row is missing its guest list name.');
     const key = eventImportListKey(listName);
     const group = groups.get(key) ?? { listName, guests: [] };
     group.guests.push(guest);
     groups.set(key, group);
   }
-  return [...groups.values()];
+  const result = [...groups.values()];
+  for (const group of result) validateSourceNumbers(group.guests);
+  return result;
 }
 
 async function eventImportPreview(cms: CmsClient, eventId: number, groups: EventImportGroup[]): Promise<EventImportPreview> {
   const existing = await listByEvent(cms, 'mail_list', eventId);
-  const listByName = new Map(existing.map((list) => [eventImportListKey(list.name), list]));
+  const listByName = importListsByName(existing);
   const matchedLists = groups
     .map((group) => listByName.get(eventImportListKey(group.listName)))
     .filter((list): list is CmsPage => Boolean(list));
@@ -1950,6 +2032,7 @@ async function eventImportPreview(cms: CmsClient, eventId: number, groups: Event
       const existingGuests = existingGuestsByList.get(String(list.id)) ?? [];
       rows = classifyImport(group.guests, existingGuests, eventId, list.id).rows;
     } else {
+      validateSourceNumbers(group.guests);
       preview.newListCount += 1;
       rows = group.guests.map((guest) => ({ name: guest.name, email: guest.values.email, state: 'new', changes: [] }));
     }
@@ -2024,7 +2107,7 @@ function csvColumns(headers: string[]): Map<string, number> {
 function csvCell(columns: Map<string, number>, row: string[], ...names: string[]): string {
   for (const name of names) {
     const index = columns.get(headerKey(name));
-    if (index !== undefined) return row[index]?.trim() ?? '';
+    if (index !== undefined && row[index]?.trim()) return row[index].trim();
   }
   return '';
 }
@@ -2050,11 +2133,20 @@ function importGuestFromValue(value: (...names: string[]) => string): IncomingGu
   // them being interpreted as numbers. parseCsv leaves the leading = behind.
   const v = (...names: string[]) => stripExcelFormula(value(...names));
   const name = v('name', 'full_name')
-    || [v('first_name', 'rsvp_custom_first_name'), v('last_name', 'rsvp_custom_last_name')].filter(Boolean).join(' ');
-  if (!name) return null;
+    || [v('first_name', 'rsvp_custom_first_name'), v('last_name', 'rsvp_custom_last_name')].filter(Boolean).join(' ')
+    || v('zh_hant_name', 'zh_hans_name');
+  if (!name && !v('contact_id', 'contact')) return null;
   // Raw values only — an absent/blank column must stay blank so it never counts
   // as a change against an existing guest. Defaults are applied on create.
   const values: Record<string, string> = {
+    zh_hant_name: v('zh_hant_name'),
+    zh_hans_name: v('zh_hans_name'),
+    source_no: v('source_no', 'rsvp_custom_source_no', 'rsvp-custom-source-no'),
+    no: v('no'),
+    contact: v('contact_id', 'contact'),
+    first_name: v('first_name', 'rsvp_custom_first_name'),
+    display_name: v('display_name'),
+    bio: v('bio'),
     last_name: v('last_name', 'rsvp_custom_last_name'),
     email: v('email', 'primary_email'),
     phone: v('phone', 'mobile'),
@@ -2076,7 +2168,7 @@ function importGuestFromValue(value: (...names: string[]) => string): IncomingGu
   return { id: rawId, name, values, custom: {}, checkin: checkin ?? undefined };
 }
 
-/** Identity key for matching a guest to an existing one: email if present, else name. */
+/** Fallback identity key after explicit Source No./number/ID/contact matching. */
 export function guestMatchKey(name: string, email: string): string {
   const normalizedEmail = email.trim().toLowerCase();
   // Collapse internal whitespace (including newlines from multi-line CSV cells) so
@@ -2098,7 +2190,7 @@ function incomingToCreateInput(guest: IncomingGuest, eventId: number | null, lis
 
 /** Lect fragment to PUT for one changed field (host partial-merges it). */
 function updateLectFragment(field: string, value: string): Record<string, unknown> {
-  return field === 'last_name' ? { last_name: { en: value } } : { [field]: value };
+  return field === 'last_name' || field === 'first_name' ? { [field]: { en: value } } : { [field]: value };
 }
 
 interface ImportRow {
@@ -2110,7 +2202,7 @@ interface ImportRow {
 
 interface ImportPlan {
   create: CmsPageInput[];
-  update: Array<{ id: number; lect: Record<string, unknown> }>;
+  update: Array<{ id: number; name?: string; lect: Record<string, unknown> }>;
   rows: ImportRow[];
 }
 
@@ -2122,10 +2214,11 @@ function diffGuest(guest: IncomingGuest, existing: CmsPage): { lect: Record<stri
   for (const field of IMPORT_FIELDS) {
     const raw = guest.values[field] ?? '';
     if (!raw) continue; // never blank out an existing value
-    // Collapse internal whitespace from multi-line CSV cells before comparing and
-    // storing, so re-importing the same file never surfaces a phantom change.
-    const next = raw.trim().replace(/\s+/g, ' ');
-    const prev = (current[field] ?? '').trim().replace(/\s+/g, ' ');
+    // Normalize scalar whitespace, but keep bio paragraphs intact across re-imports.
+    // Bios retain their authored paragraphs.
+    const normalize = (value: string): string => field === 'bio' ? value.trim() : value.trim().replace(/\s+/g, ' ');
+    const next = normalize(raw);
+    const prev = normalize(current[field] ?? '');
     if (next === prev) continue;
     Object.assign(lect, updateLectFragment(field, next));
     changes.push({ label: IMPORT_FIELD_LABELS[field], from: prev, to: next, add: prev === '' });
@@ -2146,8 +2239,7 @@ function diffGuest(guest: IncomingGuest, existing: CmsPage): { lect: Record<stri
 }
 
 /**
- * Matches each incoming guest against the list's current guests (by email, else
- * name) and builds the create/update plan plus per-row diffs. Shared by the
+ * Matches list-scoped explicit identities first, then compatible email/name candidates and builds the create/update plan plus per-row diffs. Shared by the
  * preview (display) and the confirm (apply) so both see the same classification.
  *
  * Each existing guest is matched at most once, and within a group sharing a key
@@ -2166,20 +2258,38 @@ function classifyImport(incoming: IncomingGuest[], existingGuests: CmsPage[], ev
   }
 
   const create: CmsPageInput[] = [];
-  const update: Array<{ id: number; lect: Record<string, unknown> }> = [];
+  const update: ImportPlan['update'] = [];
+  validateSourceNumbers(incoming);
+  const explicitMatch = guestIdentityMatcher(existingGuests);
+  const used = new Set<number>();
   const rows = incoming.map((guest): ImportRow => {
-    const candidates = existingByKey.get(guestMatchKey(guest.name, guest.values.email));
+    const explicit = explicitMatch(guest);
+    if (explicit && used.has(explicit.id)) throw new ImportValidationError(`Guest ${explicit.id} is identified by multiple import rows.`);
+    const source = incomingSourceNo(guest);
+    const candidates = explicit ? [explicit] : (existingByKey.get(guestMatchKey(guest.name, guest.values.email)) ?? []).filter(candidate => !used.has(candidate.id) && (!source || !storedSourceNo(candidate.lect) || source === storedSourceNo(candidate.lect)));
     if (!candidates || !candidates.length) {
       create.push(incomingToCreateInput(guest, eventId, listId));
       return { name: guest.name, email: guest.values.email, state: 'new', changes: [] };
     }
 
     // Prefer an existing guest that needs no change; else update the first.
-    let index = candidates.findIndex((candidate) => diffGuest(guest, candidate).changes.length === 0);
+    let index = candidates.findIndex(candidate => candidate.name.trim() === guest.name.trim() && diffGuest(guest, candidate).changes.length === 0);
+    if (index === -1) index = candidates.findIndex((candidate) => diffGuest(guest, candidate).changes.length === 0);
     if (index === -1) index = 0;
-    const [match] = candidates.splice(index, 1); // consume so each existing matches once
+    const [match] = candidates.splice(index, 1);
+    used.add(match.id);
     const { lect, changes } = diffGuest(guest, match);
-    if (changes.length) update.push({ id: match.id, lect });
+    const renamed = guest.name.trim() && guest.name.trim() !== match.name.trim();
+    if (renamed) {
+      lect.name = { en: guest.name };
+      changes.push({ label: 'Name', from: match.name, to: guest.name, add: false });
+    }
+    if (guest.values.contact && !guestContactId(match)) {
+      lect.contact_id = guest.values.contact;
+      lect._pointers = { ...(match.lect._pointers as Record<string, unknown> ?? {}), contact: guest.values.contact };
+      changes.push({ label: 'Contact', from: '', to: guest.values.contact, add: true });
+    }
+    if (changes.length) update.push({ id: match.id, ...(renamed ? { name: guest.name } : {}), lect });
     return { name: guest.name, email: guest.values.email, state: changes.length ? 'update' : 'unchanged', changes };
   });
 
@@ -2294,7 +2404,7 @@ async function applyImportPlan(
     for (const entry of updates) {
       if (pass.done) return result;
       pass.spent += 1;
-      await cms.update(entry.id, { lect: entry.lect });
+      await cms.update(entry.id, { ...(entry.name ? { name: entry.name } : {}), lect: entry.lect });
       result.updated += 1;
       pass.updated += 1;
     }
@@ -2375,8 +2485,8 @@ async function previewImportGuests(request: Request, cms: CmsClient, views: Fetc
     return redirect(`${ADMIN_BASE}/rsvp/${listId}/import`);
   }
 
-  const csv = await (file as { text(): Promise<string> }).text();
-  const incoming = parseImportRows(csv);
+  const csv = await guestUploadCsv(file as File, false);
+  const incoming = await resolveImportContacts(cms, parseImportRows(csv));
   if (!incoming.length) {
     return adminView(views, `Import guests — ${context.list.name}`, 'guest-import', {
       eventName: context.event?.name ?? 'Event',
@@ -2465,7 +2575,7 @@ async function confirmImportGuests(request: Request, cms: CmsClient, views: Fetc
   const mode = formText(form, 'mode') || 'new_and_update';
   const csv = formText(form, 'csv');
   const assignNewIds = formText(form, 'assign_new_ids') === '1';
-  const incoming = parseImportRows(csv);
+  const incoming = await resolveImportContacts(cms, parseImportRows(csv));
   if (!incoming.length) return redirect(`${ADMIN_BASE}/rsvp/${listId}/import`);
 
   const existingGuests = await cms.listAll('guest', { pointer: { key: 'mail_list', value: listId } });
@@ -2611,15 +2721,16 @@ async function exportGuests(cms: CmsClient, listId: number): Promise<Response> {
   await chargeCreditAction(cms, 'export_guests', 1, { entityType: 'mail_list', entityId: listId });
   const pages = await cms.listAll('guest', { pointer: { key: 'mail_list', value: listId } });
   const customHeaders = guestExportCustomHeaders(pages);
-  const headers = ['id', 'name', 'last_name', 'email', 'phone', 'organization', 'job_title', 'plus_guests', 'status', 'prefer_language', 'cc', 'remarks', 'paired_qrcode', 'checked_in', ...customHeaders];
+  const headers = ['id', 'name', 'first_name', 'last_name', 'display_name', 'bio', 'email', 'phone', 'organization', 'job_title', 'plus_guests', 'status', 'prefer_language', 'cc', 'remarks', 'paired_qrcode', 'checked_in', 'source_no', ...customHeaders];
   const rows = pages.map((guest) => {
     const values = guestValues(guest);
     const customValues = guestExportCustomValues(guest);
+    const names = guestExportNames(guest);
     return [
       String(guest.id),
-      values.name, values.last_name, values.email, values.phone, values.organization, values.job_title,
+      values.name, names.first_name, names.last_name, values.display_name, values.bio, values.email, values.phone, values.organization, values.job_title,
       values.plus_guests, values.status, values.prefer_language, values.cc, values.remarks, values.paired_qrcode,
-      checkins(guest.lect).length ? 'yes' : 'no',
+      checkins(guest.lect).length ? 'yes' : 'no', values.source_no,
       ...customHeaders.map((header) => customValues[header] ?? ''),
     ];
   });
@@ -2648,17 +2759,18 @@ export async function exportEventGuests(cms: CmsClient, eventId: number): Promis
 
   const guests = guestsByList.flat();
   const customHeaders = guestExportCustomHeaders(guests);
-  const headers = ['id', 'mail_list', 'name', 'last_name', 'email', 'phone', 'organization', 'job_title', 'plus_guests', 'status', 'prefer_language', 'cc', 'remarks', 'paired_qrcode', 'checked_in', ...customHeaders];
+  const headers = ['id', 'mail_list', 'name', 'first_name', 'last_name', 'display_name', 'bio', 'email', 'phone', 'organization', 'job_title', 'plus_guests', 'status', 'prefer_language', 'cc', 'remarks', 'paired_qrcode', 'checked_in', 'source_no', ...customHeaders];
   const rows: string[][] = [];
   lists.forEach((list, index) => {
     for (const guest of guestsByList[index] ?? []) {
       const values = guestValues(guest);
       const customValues = guestExportCustomValues(guest);
+      const names = guestExportNames(guest);
       rows.push([
         String(guest.id),
-        list.name, values.name, values.last_name, values.email, values.phone, values.organization, values.job_title,
+        list.name, values.name, names.first_name, names.last_name, values.display_name, values.bio, values.email, values.phone, values.organization, values.job_title,
         values.plus_guests, values.status, values.prefer_language, values.cc, values.remarks, values.paired_qrcode,
-        checkins(guest.lect).length ? 'yes' : 'no',
+        checkins(guest.lect).length ? 'yes' : 'no', values.source_no,
         ...customHeaders.map((header) => customValues[header] ?? ''),
       ]);
     }
@@ -2758,14 +2870,14 @@ function guestEditHref(guestId: number, listId: number, returnTo = `${ADMIN_BASE
   return `/admin/pages/${guestId}/edit?return_to=${encodeURIComponent(returnTo)}`;
 }
 
-function guestRow(guest: CmsPage, listId: number, edmId: number | null, customField?: AdminCustomField | null, returnTo = '', searchQuery = '', access?: EventAdminAccess, readOnly = false): Record<string, unknown> {
+function guestRow(guest: CmsPage, listId: number, edmId: number | null, customField?: AdminCustomField | null, returnTo = '', searchQuery = '', access?: EventAdminAccess, readOnly = false, qualityRecord?: CmsPage): Record<string, unknown> {
   const canEdit = (access?.canEdit ?? true) && !readOnly;
   const canCheckIn = (access?.canCheckIn ?? true) && !readOnly;
   const canManageEmail = (access?.canManageEmail ?? true) && !readOnly;
   const values = guestValues(guest);
   const attendance = guestAttendance(guest.lect);
   const plusGuests = plusGuestDetails(guest.lect);
-  const quality = emailQuality(values.email);
+  const quality = qualityDelivery(qualityRecord, emailQuality(values.email));
   const searchTextParts = [String(guest.id), values.name, values.last_name, values.email, values.phone];
   if (values.paired_qrcode) searchTextParts.push(values.paired_qrcode);
   searchTextParts.push(searchQuery);
@@ -2792,12 +2904,14 @@ function guestRow(guest: CmsPage, listId: number, edmId: number | null, customFi
       : '',
     // EDM send/preview controls (only meaningful when the list has an EDM).
     emailQuality: quality,
+    verificationStatus: qualityRecord ? qualityStatus(qualityRecord.lect) : '',
     canEmail: quality !== 'invalid',
     isGood: quality === 'good',
     isRisky: quality === 'risky',
     notSend: truthyAttr(guest.lect, 'not_send'),
     sent: edmId ? guestWasSentEdm(guest, edmId) : false,
     sendAction: canManageEmail ? `${ADMIN_BASE}/rsvp/${listId}/guests/${guest.id}/send` : '',
+    rsvpLinkAction: canManageEmail && edmId ? `${ADMIN_BASE}/rsvp/${listId}/guests/${guest.id}/rsvp-link` : '',
     previewAction: canManageEmail ? `${ADMIN_BASE}/rsvp/${listId}/guests/${guest.id}/preview` : '',
   };
 }
@@ -2814,17 +2928,19 @@ function searchTextVariants(parts: string[]): string {
 
 function emptyGuestValues(): Record<string, string> {
   return {
-    name: '', first_name: '', last_name: '', prefix: '', zh_hant_name: '', zh_hans_name: '',
+    name: '', first_name: '', last_name: '', display_name: '', bio: '', prefix: '', zh_hant_name: '', zh_hans_name: '',
     picture: '', contact: '', email: '', phone: '', cc: '', organization: '', job_title: '', wechat: '',
     nationality: '', parent: '', primary_guest: '', not_send: '', plus_guests: '0',
     total_guests: '', max_main_checkin: '', status: 'to be invited', prefer_language: '', color_tag: '',
-    remarks: '', checkin_remark: '', qrcode_remark: '', rsvp_code: '', qrcode: '', paired_qrcode: '', barcode: '', no: '',
+    remarks: '', checkin_remark: '', qrcode_remark: '', qrcode_label: '', rsvp_code: '', qrcode: '', paired_qrcode: '', barcode: '', no: '', source_no: '',
   };
 }
 
 function guestValues(guest: CmsPage): Record<string, string> {
   return {
     name: guest.name || localized(guest.lect, 'name'),
+    display_name: attr(guest.lect, 'display_name'),
+    bio: localized(guest.lect, 'bio'),
     first_name: localized(guest.lect, 'first_name'),
     last_name: localized(guest.lect, 'last_name'),
     prefix: attr(guest.lect, 'prefix'),
@@ -2852,9 +2968,11 @@ function guestValues(guest: CmsPage): Record<string, string> {
     checkin_remark: attr(guest.lect, 'checkin_remark'),
     qrcode_remark: attr(guest.lect, 'qrcode_remark'),
     rsvp_code: attr(guest.lect, 'rsvp_code'),
+    qrcode_label: attr(guest.lect, 'qrcode_label'),
     qrcode: attr(guest.lect, 'qrcode'),
     paired_qrcode: attr(guest.lect, 'paired_qrcode') || attr(guest.lect, 'paired_qr_code'),
     barcode: attr(guest.lect, 'barcode'),
+    source_no: storedSourceNo(guest.lect),
     no: attr(guest.lect, 'no'),
   };
 }
@@ -2876,7 +2994,9 @@ function switchValue(lect: Record<string, unknown>, key: string): string {
 
 function guestDetailFields(values: Record<string, string>, language: string): GuestFormField[] {
   return [
-    guestFormField('name', 'Display name', values.name, 'textarea', { required: true, labelKey: 'events.views.guest_form.display_name' }),
+    guestFormField('name', 'Full name', values.name, 'textarea', { required: true, labelKey: 'events.views.guest_form.full_name' }),
+    guestFormField('@display_name', 'Display name', values.display_name, 'text', { labelKey: 'events.views.guest_form.display_name' }),
+    guestFormField('@bio', 'Bio', values.bio, 'textarea', { span: 'md:col-span-2', labelKey: 'events.views.guest_form.bio' }),
     guestFormField('@picture', 'Picture', values.picture, 'picture', { span: 'md:col-span-2', labelKey: 'events.views.guest_form.picture' }),
     guestFormField('@prefix', 'Prefix', values.prefix, 'text', { labelKey: 'events.views.guest_form.prefix' }),
     guestFormField('@prefer_language', 'Preferred language', values.prefer_language, 'select', {
@@ -2893,8 +3013,6 @@ function guestDetailFields(values: Record<string, string>, language: string): Gu
     guestFormField('@nationality', 'Nationality', values.nationality, 'text', { labelKey: 'events.views.guest_form.nationality' }),
     guestFormField('@organization', 'Organisation', values.organization, 'text', { labelKey: 'events.views.guest_form.organisation' }),
     guestFormField('@job_title', 'Job title', values.job_title, 'text', { labelKey: 'events.views.guest_form.job_title' }),
-    guestFormField(`.first_name|${language}`, 'First name', values.first_name, 'text', { labelKey: 'events.views.guest_form.first_name' }),
-    guestFormField(`.last_name|${language}`, 'Last name', values.last_name, 'text', { labelKey: 'events.views.guest_form.last_name' }),
     guestFormField('@zh_hant_name', 'Traditional Chinese name', values.zh_hant_name, 'text', { labelKey: 'events.views.guest_form.traditional_chinese_name' }),
     guestFormField('@zh_hans_name', 'Simplified Chinese name', values.zh_hans_name, 'text', { labelKey: 'events.views.guest_form.simplified_chinese_name' }),
   ];
@@ -2921,8 +3039,6 @@ function guestRsvpFields(values: Record<string, string>): GuestFormField[] {
         selected: values.status === status,
       })),
     }),
-    guestFormField('@primary_guest', 'Primary guest ID', values.primary_guest, 'number', { labelKey: 'events.views.guest_form.primary_guest_id' }),
-    guestFormField('@parent', 'Primary guest', values.parent, 'text', { labelKey: 'events.views.guest_form.primary_guest' }),
     guestFormField('@not_send', 'Pause email sends', values.not_send, 'switch', { labelKey: 'events.views.guest_form.pause_email_sends' }),
     guestFormField('@plus_guests', 'Plus guests', values.plus_guests, 'number', { labelKey: 'events.views.guest_form.plus_guests' }),
     guestFormField('@total_guests', 'Total guests', values.total_guests, 'number', { labelKey: 'events.views.guest_form.total_guests' }),
@@ -2941,12 +3057,14 @@ function guestNoteFields(values: Record<string, string>): GuestFormField[] {
   return [
     guestFormField('@remarks', 'Remarks', values.remarks, 'textarea', { span: 'md:col-span-2', labelKey: 'events.views.guest_form.remarks' }),
     guestFormField('@checkin_remark', 'Check-in remark', values.checkin_remark, 'textarea', { span: 'md:col-span-2', labelKey: 'events.views.guest_form.checkin_remark' }),
+    guestFormField('@qrcode_label', 'Main guest QR label', values.qrcode_label, 'text', { labelKey: 'events.views.guest_form.main_qr_label' }),
     guestFormField('@qrcode_remark', 'QR code remark', values.qrcode_remark, 'textarea', { span: 'md:col-span-2', labelKey: 'events.views.guest_form.qr_code_remark' }),
   ];
 }
 
 function guestTicketFields(values: Record<string, string>): GuestFormField[] {
   return [
+    guestFormField('@source_no', 'Source No.', values.source_no, 'text', { labelKey: 'events.views.guest_form.source_no' }),
     guestFormField('@rsvp_code', 'RSVP code', values.rsvp_code, 'text', { labelKey: 'events.views.guest_form.rsvp_code' }),
     guestFormField('@qrcode', 'Ticket QR code', values.qrcode, 'text', { labelKey: 'events.views.guest_form.ticket_qr_code', placeholder: 'Third-party QR code text', placeholderKey: 'events.views.guest_form.third_party_qr_code_text' }),
     guestFormField('@paired_qrcode', 'Paired badge QR code', values.paired_qrcode, 'text', { labelKey: 'events.views.guest_form.paired_badge_qr_code', placeholder: 'RFID badge QR code text', placeholderKey: 'events.views.guest_form.rfid_badge_qr_code_text' }),
@@ -3587,6 +3705,8 @@ function guestInput(
 ): { name: string; slug: string; lect: Record<string, unknown> } {
   const name = formText(form, 'name') || formLocalizedText(form, 'name');
   const fields = new Map<string, string>([
+    ['display_name', formText(form, 'display_name') || formText(form, '@display_name')],
+    ['bio', formText(form, 'bio') || formText(form, '@bio')],
     ['first_name', formText(form, 'first_name') || formLocalizedText(form, 'first_name')],
     ['last_name', formText(form, 'last_name') || formLocalizedText(form, 'last_name')],
     ['prefix', formText(form, 'prefix') || formText(form, '@prefix')],
@@ -3612,11 +3732,13 @@ function guestInput(
     ['color_tag', formText(form, 'color_tag') || formText(form, '@color_tag')],
     ['remarks', formText(form, 'remarks') || formText(form, '@remarks')],
     ['checkin_remark', formText(form, 'checkin_remark') || formText(form, '@checkin_remark')],
+    ['qrcode_label', formText(form, '@qrcode_label') || formText(form, 'qrcode_label')],
     ['qrcode_remark', formText(form, 'qrcode_remark') || formText(form, '@qrcode_remark')],
     ['rsvp_code', formText(form, 'rsvp_code') || formText(form, '@rsvp_code')],
     ['qrcode', formText(form, 'qrcode') || formText(form, '@qrcode')],
     ['paired_qrcode', formText(form, 'paired_qrcode') || formText(form, '@paired_qrcode') || formText(form, 'paired_qr_code') || formText(form, '@paired_qr_code')],
     ['barcode', formText(form, 'barcode') || formText(form, '@barcode')],
+    ['source_no', formText(form, '@source_no') || formText(form, 'source_no')],
     ['no', formText(form, 'no') || formText(form, '@no')],
   ]);
   const input = guestPageInput(name, fields, eventId, listId);
@@ -3633,6 +3755,8 @@ function guestPageInput(name: string, fields: Map<string, string>, eventId: numb
     lect: {
       _type: 'guest',
       name: { en: name },
+      display_name: fields.get('display_name') ?? '',
+      bio: fields.get('bio') ?? '',
       first_name: { en: fields.get('first_name') ?? '' },
       last_name: { en: fields.get('last_name') ?? '' },
       prefix: fields.get('prefix') ?? '',
@@ -3658,11 +3782,13 @@ function guestPageInput(name: string, fields: Map<string, string>, eventId: numb
       color_tag: fields.get('color_tag') ?? '',
       remarks: fields.get('remarks') ?? '',
       checkin_remark: fields.get('checkin_remark') ?? '',
+      qrcode_label: fields.get('qrcode_label') ?? '',
       qrcode_remark: fields.get('qrcode_remark') ?? '',
       rsvp_code: fields.get('rsvp_code') ?? '',
       qrcode: fields.get('qrcode') ?? '',
       paired_qrcode: fields.get('paired_qrcode') ?? '',
       barcode: fields.get('barcode') ?? '',
+      source_no: fields.get('source_no') ?? '',
       no: fields.get('no') ?? '',
       _pointers: { ...(eventId ? { event: String(eventId) } : {}), mail_list: String(listId), ...(contactId ? { contact: contactId } : {}) },
     },
@@ -3811,4 +3937,45 @@ function csvValue(value: string): string {
 
 function safeFilename(value: string): string {
   return value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'guest-list';
+}
+
+async function guestUploadCsv(file: File, multiList: boolean): Promise<string> {
+  const sheets = await readImportSheets(file);
+  const rows: Array<Record<string, string>> = [];
+  for (const sheet of sheets) {
+    for (const row of sheetObjects(sheet)) {
+      if (multiList && !['guest_list_name', 'list', 'mail_list', 'guest_list'].some(key => key in row)) row.guest_list_name = sheet.name || 'Imported';
+      rows.push(row);
+    }
+  }
+  return objectsCsv(rows);
+}
+
+async function resolveImportContacts(cms: CmsClient, incoming: IncomingGuest[], validate = true): Promise<IncomingGuest[]> {
+  if (validate) validateSourceNumbers(incoming);
+  const ids = [...new Set(incoming.filter(guest => !guest.name && guest.values.contact).map(guest => guest.values.contact))];
+  const contacts = new Map<string, CmsPage>();
+  for (const batch of chunks(ids, 100)) {
+    if (batch.some(id => !/^[1-9]\d*$/.test(id))) throw new ImportValidationError('Invalid contact ID in guest import.');
+    const params = new URLSearchParams({ page_type: 'contact', ids: batch.join(','), limit: String(batch.length) });
+    const { pages } = await cms.request<{ pages: CmsPage[] }>('GET', `/pages?${params}`);
+    for (const contact of pages) if (contact.page_type === 'contact') contacts.set(String(contact.id), contact);
+  }
+  return incoming.map(guest => {
+    if (guest.name) return guest;
+    const contact = contacts.get(guest.values.contact);
+    if (!contact) throw new ImportValidationError(`Contact ${guest.values.contact} was not found or is not readable.`);
+    const fields = contactToGuestFields(contact);
+    return { ...guest, name: fields.name || contact.name, values: { ...fields, ...Object.fromEntries(Object.entries(guest.values).filter(([, value]) => value !== '')) } };
+  });
+}
+
+function importListsByName(lists: CmsPage[]): Map<string, CmsPage> {
+  const byName = new Map<string, CmsPage>();
+  for (const list of lists) {
+    const key = eventImportListKey(list.name);
+    if (byName.has(key)) throw new ImportValidationError(`Multiple guest lists are named “${list.name}”. Rename them before importing by list name.`);
+    byName.set(key, list);
+  }
+  return byName;
 }

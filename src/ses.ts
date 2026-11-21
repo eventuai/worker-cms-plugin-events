@@ -39,6 +39,7 @@ export async function sendViaSes(env: SesEnv, email: OutboundEmail): Promise<voi
     FromEmailAddress: email.from,
     Destination: {
       ToAddresses: [email.to],
+      ...(email.cc?.length ? { CcAddresses: email.cc } : {}),
       ...(email.bcc?.length ? { BccAddresses: email.bcc } : {}),
     },
     ...(email.replyTo ? { ReplyToAddresses: [email.replyTo] } : {}),

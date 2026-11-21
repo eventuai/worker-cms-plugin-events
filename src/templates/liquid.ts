@@ -65,6 +65,9 @@ function getEngine(views: Fetcher, globals: Record<string, unknown>, opts: { aut
       },
     },
   });
+  // Host-only optional UI fragments (e.g. media uploads) are absent in the
+  // plugin's local admin preview. The CMS browser renderer supplies them live.
+  if (opts.autoEscape) engine.registerTag('feature_fragment', { render() { return ''; } });
   engine.registerFilter('t', (key) => translations[String(key ?? '')] ?? String(key ?? ''));
   return engine;
 }

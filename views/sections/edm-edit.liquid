@@ -87,6 +87,8 @@
     {% render heading.templateName, field: heading %}
     {% render featured_image_field.templateName, field: featured_image_field %}
     {% render body_field.templateName, field: body_field %}
+    {% render sms_text.templateName, field: sms_text %}
+    <p class="text-xs text-gray-500">{{ "events.views.edm_edit.sms_text_help" | t }}</p>
   </div>
 
   {%- comment -%} ── Content blocks ── {%- endcomment -%}

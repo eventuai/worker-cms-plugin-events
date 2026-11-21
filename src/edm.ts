@@ -1,7 +1,10 @@
+import { qrCaption } from './qr-labels';
+import { plusGuestDetails } from './plus-guests';
+import { assistantCcEmails } from './contact-email';
 import { CmsApiError, CmsClient, attr, blocks, chargeCreditAction, items, localized, pointer, type CmsPage } from './cms';
 import { compactCheckinCode, signPayload } from './crypto';
 import { mjmlToHtml } from './mjml';
-import { qrSvg } from './qr';
+import { qrSvg, qrTicketSvg } from './qr';
 import { sendViaSes, sesConfigured, type SesEnv } from './ses';
 import { renderLiquid } from './templates/liquid';
 import { adminView, clientViewResponse, notFoundView } from './templates/views';
@@ -20,6 +23,7 @@ export interface OutboundEmail {
   replyTo?: string;
   /** Optional Bcc recipients (the EDM's `bcc`, parsed into a list). Omitted when empty. */
   bcc?: string[];
+  cc?: string[];
 }
 
 export interface EmailDelivery extends OutboundEmail {
@@ -63,6 +67,7 @@ const RSVP_URL_PLACEHOLDER = 'https://__edm_rsvp_url__/';
 const CHECKIN_QR_IMAGE_PLACEHOLDER = 'https://__edm_checkin_qr_image__/';
 const CHECKIN_CODE_PLACEHOLDER = '__edm_checkin_code__';
 const CHECKIN_URL_PLACEHOLDER = 'https://__edm_checkin_url__/';
+const CHECKIN_PLUS_QRS_PLACEHOLDER = '__edm_checkin_plus_qrs__';
 const EMAIL_SEND_RATE_LIMIT_KEY = 'send_email_per_second';
 const DEFAULT_EMAILS_PER_SECOND = 1;
 const emailRateCache = new Map<string, { expiresAt: number; value: number | null }>();
@@ -505,6 +510,7 @@ export async function handleEdmEditView(
     ],
     // Localized content — `.field|<lang>` names.
     subject: localizedField('subject', 'Subject', lect, lang, defaultLang, 'text', lang === defaultLang),
+    sms_text: localizedField('sms_text', 'SMS text', lect, lang, defaultLang, 'textarea'),
     heading: localizedField('heading', 'Headline', lect, lang, defaultLang),
     featured_image_field: attrField('featured_image', 'Featured image', lect, 'picture'),
     body_field: localizedField('body', 'Body', lect, lang, defaultLang, 'richtext/md'),
@@ -523,7 +529,7 @@ export async function handleEdmEditView(
     ],
     responseSwitchFields: [
       switchField('quick_confirm', 'Quick-confirm RSVP', lect),
-      switchField('cc_enable', 'CC assistants & spouse', lect),
+      switchField('cc_enable', 'CC assistants', lect),
     ],
     // Content blocks.
     blocks: editBlocks(lect, lang, defaultLang),
@@ -864,6 +870,7 @@ async function queueGuestList(cms: CmsClient, views: Fetcher, env: EdmEnv, edmId
   const text = plainText(values.heading, values.body);
   const headers = deliveryHeaders(values);
 
+  const contacts = truthyAttr(edm.lect, 'cc_enable') ? await ccContacts(cms, recipients) : new Map<number, CmsPage>();
   const deliveries: EmailDelivery[] = [];
   for (const guest of recipients) {
     const recipient = attr(guest.lect, 'email');
@@ -873,7 +880,7 @@ async function queueGuestList(cms: CmsClient, views: Fetcher, env: EdmEnv, edmId
       rsvpEnabled ? htmlTemplate.replaceAll(RSVP_URL_PLACEHOLDER, rsvpUrl) : htmlTemplate,
       tokenValues,
     );
-    deliveries.push({ from: values.sender, to: recipient, subject: values.subject, html, text, edmId, guestId: guest.id, tenantId: env.CMS_TENANT_ID, ...headers });
+    deliveries.push({ from: values.sender, to: recipient, subject: values.subject, html, text, edmId, guestId: guest.id, tenantId: env.CMS_TENANT_ID, ...headers, ...await deliveryCcHeaders(cms, edm, guest, contacts) });
   }
 
   // Metered credit charge (manifest key `send_edm`, priced host-side; free
@@ -990,6 +997,7 @@ export function guestWasSentEdm(guest: CmsPage, edmId: number): boolean {
 /** Sends one EDM to one guest immediately (or via the queue when bound). The
  *  caller records `sent_edm`. Throws when the guest has no valid email. */
 export async function sendEdmToGuest(
+  cms: CmsClient,
   views: Fetcher,
   env: EdmEnv,
   edm: CmsPage,
@@ -1008,6 +1016,7 @@ export async function sendEdmToGuest(
       language,
       tokenValues: await guestEmailTokens(env, eventId, listId, guest, rsvpUrl),
     }),
+    ...await deliveryCcHeaders(cms, edm, guest),
     edmId: edm.id,
     guestId: guest.id,
     tenantId: env.CMS_TENANT_ID,
@@ -1180,6 +1189,8 @@ async function guestEmailTokens(
     email_url: encodeURIComponent(email),
     name: enName,
     en_name: enName,
+    display_name: escapeHtml(attr(guest.lect, 'display_name') || enName),
+    bio: escapeHtml(localized(guest.lect, 'bio')),
     zh_hant_name: zhHantName,
     zh_hans_name: zhHansName,
     prefer_name: preferName,
@@ -1217,12 +1228,20 @@ async function checkinQrTokens(env: EdmEnv, listId: number, guest: CmsPage): Pro
   return {
     checkin_code: code,
     checkin_url: url,
-    checkin_qr_src: svgDataUrl(qrSvg(code, { size: 240, margin: 1 })),
+    checkin_qr_src: svgDataUrl(attr(guest.lect, 'qrcode_label').trim()
+      ? qrTicketSvg(code, { name: guest.name, organization: qrCaption(guest.lect, null, '') })
+      : qrSvg(code, { size: 240, margin: 1 })),
+    checkin_plus_qrs: plusGuestDetails(guest.lect).map(detail => {
+      const payload = compactCheckinCode(listId, guest.id, detail.index);
+      const name = detail.name || `${guest.name} — Plus guest ${detail.number}`;
+      const svg = qrTicketSvg(payload, { name, organization: qrCaption(guest.lect, detail.index, detail.organization || `#${detail.number}`) });
+      return `<div style="text-align:center;margin-top:16px"><img src="${svgDataUrl(svg)}" alt="${escapeHtml(name)}" width="200" style="max-width:100%;height:auto" /></div>`;
+    }).join(''),
   };
 }
 
 function svgDataUrl(svg: string): string {
-  return `data:image/svg+xml;base64,${btoa(svg)}`;
+  return `data:image/svg+xml;base64,${btoa(Array.from(new TextEncoder().encode(svg), byte => String.fromCharCode(byte)).join(''))}`;
 }
 
 /** Applies ordinary legacy tokens plus the placeholders deliberately left in a shared EDM blast. */
@@ -1231,7 +1250,8 @@ function applyGuestEmailTokens(html: string, tokens: Record<string, string>): st
     html
       .replaceAll(CHECKIN_QR_IMAGE_PLACEHOLDER, tokens.checkin_qr_src ?? '')
       .replaceAll(CHECKIN_CODE_PLACEHOLDER, tokens.checkin_code ?? '')
-      .replaceAll(CHECKIN_URL_PLACEHOLDER, tokens.checkin_url ?? ''),
+      .replaceAll(CHECKIN_URL_PLACEHOLDER, tokens.checkin_url ?? '')
+      .replaceAll(CHECKIN_PLUS_QRS_PLACEHOLDER, tokens.checkin_plus_qrs ?? ''),
     tokens,
   );
 }
@@ -1339,6 +1359,7 @@ function edmRenderBlocks(
           qrSrc: CHECKIN_QR_IMAGE_PLACEHOLDER,
           code: CHECKIN_CODE_PLACEHOLDER,
           checkinUrl: CHECKIN_URL_PLACEHOLDER,
+          plusQrs: CHECKIN_PLUS_QRS_PLACEHOLDER,
         };
       default:
         return { _type: type };
@@ -1356,7 +1377,7 @@ const PUBLIC_RSVP_LANGUAGES = ['mis', 'en', 'zh-hant', 'zh-hans'];
  * prefix and the sending EDM as `?edm=`, which the form uses to pick its
  * `rsvp-*` blocks.
  */
-async function guestRsvpUrl(env: EdmEnv, eventId: number, listId: number, guest: CmsPage, edmId?: number): Promise<string> {
+export async function guestRsvpUrl(env: EdmEnv, eventId: number, listId: number, guest: CmsPage, edmId?: number): Promise<string> {
   const signKey = env.SIGN_KEY || env.PLUGIN_SECRET;
   if (!env.PUBLIC_BASE_URL || !signKey) return '';
   const payload = `rsvp:${eventId}:${listId}:${guest.id}`;
@@ -1462,4 +1483,41 @@ function truthyAttr(lect: Record<string, unknown>, key: string): boolean {
 
 function mailError(views: Fetcher, message: string, jsonOnly = false): Promise<Response> {
   return adminView(views, 'Email delivery unavailable', 'error', { heading: 'Email delivery unavailable', message }, jsonOnly);
+}
+
+/** Guest CC is populated from assistants by contact sync; manual guest CC remains an explicit override. */
+export function guestCcHeaders(edm: CmsPage, guest: CmsPage): { cc?: string[] } {
+  if (!truthyAttr(edm.lect, 'cc_enable')) return {};
+  const recipient = attr(guest.lect, 'email').trim().toLowerCase();
+  const seen = new Set([recipient]);
+  const cc = attr(guest.lect, 'cc').split(/[,;\n]+/).map(value => value.trim()).filter(value => {
+    const key = value.toLowerCase();
+    if (!isEmail(value) || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  return cc.length ? { cc } : {};
+}
+
+/** Re-resolve assistants for linked contacts so old spouse-inclusive guest snapshots cannot leak into newly enabled CC delivery. */
+export async function deliveryCcHeaders(cms: CmsClient, edm: CmsPage, guest: CmsPage, contacts?: Map<number, CmsPage>): Promise<{ cc?: string[] }> {
+  if (!truthyAttr(edm.lect, 'cc_enable')) return {};
+  const contactId = pageId(pointer(guest.lect, 'contact') || attr(guest.lect, 'contact_id'));
+  if (!contactId) return guestCcHeaders(edm, guest);
+  // A missing/unreadable contact must not fall back to a stale spouse-inclusive CC snapshot.
+  const contact = contacts ? contacts.get(contactId) : await cms.get(contactId);
+  if (!contact || contact.page_type !== 'contact') throw new Error('Linked contact not found for assistant CC');
+  return guestCcHeaders(edm, { ...guest, lect: { ...guest.lect, cc: assistantCcEmails(contact.lect, attr(guest.lect, 'email')).join(',') } });
+}
+
+/** Read linked contacts in batches, avoiding one CMS subrequest per queued recipient. */
+async function ccContacts(cms: CmsClient, guests: CmsPage[]): Promise<Map<number, CmsPage>> {
+  const ids = [...new Set(guests.map(guest => pageId(pointer(guest.lect, 'contact') || attr(guest.lect, 'contact_id'))).filter((id): id is number => id !== null))];
+  const contacts = new Map<number, CmsPage>();
+  for (const batch of chunks(ids, 100)) {
+    const params = new URLSearchParams({ page_type: 'contact', ids: batch.join(','), limit: String(batch.length) });
+    const result = await cms.request<{ pages: CmsPage[] }>('GET', `/pages?${params}`);
+    for (const contact of result.pages) contacts.set(contact.id, contact);
+  }
+  return contacts;
 }

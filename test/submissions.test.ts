@@ -181,7 +181,7 @@ describe('rsvp_response submission hook', () => {
   it('applies the response to the guest and stamps the response page', async () => {
     const calls = stubCms([
       responsePage,
-      { id: 9, page_type: 'guest', page_id: 8, name: 'Ada Lovelace', lect: { status: 'invited', refill: [{ edm: '50' }, { edm: '49' }], response: [{}], latest_response: { '49': { status: 'invited' } }, _pointers: { event: '7', mail_list: '8' } } },
+      { id: 9, page_type: 'guest', page_id: 8, name: 'Ada Lovelace', lect: { status: 'invited', refill: [{ edm: '50' }, { edm: '49' }], plus_one_qrcode: [{ label: 'Companion badge' }], response: [{}], latest_response: { '49': { status: 'invited' } }, _pointers: { event: '7', mail_list: '8' } } },
     ]);
 
     const response = await plugin.fetch(hookRequest({ id: 501, page_type: 'rsvp_response' }), env());
@@ -232,6 +232,7 @@ describe('rsvp_response submission hook', () => {
       lect: {
         primary_guest: '9',
         primary_guest_name: 'Ada Lovelace',
+        qrcode_label: 'Companion badge',
         companion_slot: 'rsvp-plus-one-0',
         companion_managed: 'rsvp',
         companion_active: 'yes',
