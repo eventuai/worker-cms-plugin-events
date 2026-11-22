@@ -1,3 +1,4 @@
+import { queueCheckpoints } from './edm-queue-fixture';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
@@ -150,7 +151,7 @@ describe('profile persistence and legacy CC migration', () => {
   it('queues linked recipients using batched current assistants, never old spouse CC', async () => {
     const { fetcher } = setup({ assistant: [{ email: 'pa@example.com' }], spouse: [{ email: 'spouse@example.com' }] });
     const sendBatch = vi.fn(async () => undefined);
-    const response = await worker.fetch(req('/edm/50/send-list', new URLSearchParams({ list_id: '8' })), { ...env, MAIL_QUEUE: { sendBatch } as unknown as Queue });
+    const response = await worker.fetch(req('/edm/50/send-list', new URLSearchParams({ list_id: '8' })), { ...env, MAIL_QUEUE: { sendBatch } as unknown as Queue, EDM_QUEUE_PROGRESS: queueCheckpoints({ MAIL_QUEUE: { sendBatch } as unknown as Queue }).binding });
     expect(response.status).toBe(302);
     expect(sendBatch).toHaveBeenCalledWith([expect.objectContaining({ body: expect.objectContaining({ cc: ['pa@example.com'] }) })]);
     const lookups = fetcher.mock.calls.filter(([input]) => String(input).includes('page_type=contact'));

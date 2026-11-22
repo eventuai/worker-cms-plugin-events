@@ -6,6 +6,7 @@ import { compactCheckinCode, signPayload } from '../src/crypto';
 import { deliverQueuedEmail, type EdmEnv } from '../src/edm';
 import worker from '../src/index';
 import { renderView } from '../src/templates/liquid';
+import { queueCheckpoints } from './edm-queue-fixture';
 
 interface PluginEnv {
   CMS_URL?: string;
@@ -16,6 +17,7 @@ interface PluginEnv {
   MJML_SECRET_KEY?: string;
   MJML_API_URL?: string;
   MAIL_TRACKING?: KVNamespace;
+  EDM_QUEUE_PROGRESS?: DurableObjectNamespace;
   EMAIL?: { send(message: Record<string, unknown>): Promise<unknown> };
   MAIL_QUEUE?: { sendBatch(messages: Array<{ body: Record<string, unknown> }>): Promise<void> };
   EMAIL_FROM?: string;
@@ -65,7 +67,14 @@ async function renderedText(response: Response): Promise<string> {
 }
 
 function env(overrides: Partial<PluginEnv> = {}): PluginEnv {
-  return { VIEWS: views(), ...overrides };
+  const bindings = { VIEWS: views(), ...overrides };
+  if (bindings.MAIL_QUEUE && !bindings.EDM_QUEUE_PROGRESS) {
+    bindings.EDM_QUEUE_PROGRESS = queueCheckpoints({
+      CMS_URL: bindings.CMS_URL, PLUGIN_SECRET: bindings.PLUGIN_SECRET,
+      MAIL_QUEUE: bindings.MAIL_QUEUE as unknown as Queue,
+    }).binding;
+  }
+  return bindings;
 }
 
 function browserRun() {
@@ -4600,14 +4609,81 @@ describe('RSVP EDM sending (guest-list controls)', () => {
 
     expect((await submit('batch-one')).status).toBe(302);
     expect((await submit('batch-one')).status).toBe(302);
-    expect(attempts).toHaveLength(2);
-    expect(attempts[1]).toBe(attempts[0]);
+    expect(attempts).toHaveLength(mode === 'queue' ? 1 : 2);
+    if (mode === 'auto') expect(attempts[1]).toBe(attempts[0]);
     expect([...debits.values()]).toEqual([1]);
+    if (mode === 'queue') expect(sendBatch).toHaveBeenCalledOnce();
 
     expect((await submit('batch-two')).status).toBe(302);
-    expect(attempts).toHaveLength(3);
-    expect(attempts[2]).not.toBe(attempts[0]);
+    expect(attempts).toHaveLength(mode === 'queue' ? 2 : 3);
+    expect(attempts.at(-1)).not.toBe(attempts[0]);
     expect([...debits.values()]).toEqual([1, 1]);
+  });
+
+  it.each([
+    { error: 'Queue overloaded (10250)', decision: null },
+    { error: 'Client disconnected (10201)', decision: 'not_accepted' },
+    { error: 'Response lost', decision: 'accepted' },
+  ])('resumes an EDM blast from its checkpoint after $error', async ({ error, decision }) => {
+    const baseFetch = rsvpEdmFetch();
+    const recipients = Array.from({ length: 105 }, (_, index) => ({
+      id: 1000 + index, page_type: 'guest', page_id: 8, name: `Guest ${index}`,
+      lect: { email: `guest${index}@example.com`, _pointers: { mail_list: '8' } },
+    }));
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input : input.url);
+      if (url.pathname === '/__cms/pages' && url.searchParams.get('page_type') === 'guest') {
+        return Response.json({ pages: recipients, total: recipients.length });
+      }
+      return baseFetch(input, init);
+    }));
+    const calls: number[][] = [];
+    const sendBatch = vi.fn(async (messages: Array<{ body: Record<string, unknown> }>) => {
+      calls.push(messages.map(({ body }) => Number(body.guestId)));
+      if (calls.length === 2) throw new Error(error);
+    });
+    const checkpoint = queueCheckpoints({ MAIL_QUEUE: { sendBatch } as unknown as Queue });
+    const bindings = env({
+      CMS_URL: 'https://cms.test', PLUGIN_SECRET: 'shared-secret', MAIL_QUEUE: { sendBatch },
+      EDM_QUEUE_PROGRESS: checkpoint.binding,
+    });
+    const headers = { 'x-plugin-secret': 'shared-secret' };
+    const enqueue = () => plugin.fetch(request('/__plugin/admin/edm/50/send-list?json', {
+      method: 'POST', headers, body: new URLSearchParams({ list_id: '8', batch_id: 'resume-batch' }),
+    }), bindings);
+    const review = '/__plugin/admin/edm/50/queue-review?list_id=8&batch_id=resume-batch';
+    const incomplete = await enqueue();
+    expect(incomplete.status).toBe(decision ? 409 : 503);
+    expect(await incomplete.json()).toMatchObject({ next: 100, total: 105, status: decision ? 'review' : 'retryable' });
+    expect(calls).toEqual([recipients.slice(0, 100).map(({ id }) => id), recipients.slice(100).map(({ id }) => id)]);
+
+    checkpoint.restart();
+    if (decision) {
+      expect((await enqueue()).status).toBe(409);
+      expect(calls).toHaveLength(2);
+      const view = await plugin.fetch(request(review, { headers }), bindings);
+      const html = await renderedText(view);
+      expect(html).toContain('Confirmed not accepted');
+      expect(html).toContain('101–105');
+      const state = await (await plugin.fetch(request(`${review}&json`, { headers }), bindings)).json() as {
+        pending: { id: string; count: number };
+      };
+      expect(state.pending.count).toBe(5);
+      const resolve = (attempt: string) => plugin.fetch(request(`${review}&json`, {
+        method: 'POST', headers, body: new URLSearchParams({ attempt, decision }),
+      }), bindings);
+      expect((await resolve('stale')).status).toBe(409);
+      expect((await resolve(state.pending.id)).status).toBe(200);
+    }
+    expect((await enqueue()).status).toBe(302);
+    if (decision === 'accepted') {
+      expect(calls).toHaveLength(2);
+    } else {
+      expect(calls).toHaveLength(3);
+      expect(calls[2]).toEqual(calls[1]);
+    }
+    expect((await enqueue()).status).toBe(302);
+    expect(calls).toHaveLength(decision === 'accepted' ? 2 : 3);
   });
 
   it('renders a guest-specific signed check-in QR in an EDM', async () => {

@@ -2,6 +2,7 @@ import { qrCaption } from './qr-labels';
 import { plusGuestDetails } from './plus-guests';
 import { assistantCcEmails } from './contact-email';
 import { CmsApiError, CmsClient, attr, blocks, chargeCreditAction, items, localized, pointer, type CmsPage } from './cms';
+import type { QueueProgress } from './edm-queue';
 import { compactCheckinCode, signPayload } from './crypto';
 import { mjmlToHtml } from './mjml';
 import { qrSvg, qrTicketSvg } from './qr';
@@ -29,6 +30,7 @@ export interface OutboundEmail {
 export interface EmailDelivery extends OutboundEmail {
   edmId: number;
   guestId?: number;
+  queueAttemptId?: string;
   /** Tenant (CMS) this delivery belongs to — the queue consumer re-resolves
    *  the tenant's env (EMAIL_FROM overrides etc.) before sending. */
   tenantId?: string;
@@ -37,6 +39,7 @@ export interface EmailDelivery extends OutboundEmail {
 export interface EdmEnv extends SesEnv {
   EMAIL?: { send(message: OutboundEmail): Promise<unknown> };
   MAIL_QUEUE?: Queue<EmailDelivery>;
+  EDM_QUEUE_PROGRESS?: DurableObjectNamespace;
   EMAIL_FROM?: string;
   CMS_URL?: string;
   PLUGIN_SECRET?: string;
@@ -579,6 +582,9 @@ export async function handleEdmAdmin(
   if (segments[1] === 'duplicate' && request.method === 'POST') return duplicateEdm(cms, views, edmId, jsonOnly);
   if (segments[1] === 'send-test' && request.method === 'POST') return sendTest(request, cms, views, env, edmId, jsonOnly);
   if (segments[1] === 'assign-list' && request.method === 'POST') return assignGuestList(request, cms, views, edmId, jsonOnly);
+  if (segments[1] === 'queue-review' && (request.method === 'GET' || request.method === 'POST')) {
+    return reviewGuestListQueue(request, cms, views, env, edmId, url, jsonOnly);
+  }
   if (segments[1] === 'send-list' && request.method === 'POST') return sendGuestList(request, cms, views, env, edmId, jsonOnly);
   // The EDM is edited directly in the page editor (the plugin renders that view —
   // see handleEdmEditView). The old standalone EDM landing page is gone, so a bare
@@ -656,8 +662,14 @@ export async function dispatchDueMailLists(cms: CmsClient, views: Fetcher, env: 
     if (!edmId || Number.isNaN(scheduledAt) || scheduledAt > now || attr(list.lect, 'blasted_at')) continue;
     try {
       const count = await queueGuestList(cms, views, env, edmId, list.id, `scheduled-${scheduledAt}`);
-      if (count < 0) continue;
-      queued += count;
+      if (!count) continue;
+      if (count.status !== 'complete') {
+        console.warn('[events-suite] scheduled EDM queue paused', {
+          tenantId: env.CMS_TENANT_ID, edmId, listId: list.id, batchId: String(scheduledAt), ...count,
+        });
+        continue;
+      }
+      queued += count.next;
       await cms.update(list.id, { lect: { ...list.lect, blasted_at: new Date().toISOString() } });
     } catch (error) {
       console.error(`Unable to queue scheduled blast for mail list ${list.id}`, error);
@@ -847,22 +859,102 @@ async function sendGuestList(request: Request, cms: CmsClient, views: Fetcher, e
   if (!listId) return redirect(editorHref(edmId));
   const batchId = edmBatchToken(form.has('batch_id') ? formText(form, 'batch_id') : null);
   if (!batchId) return new Response('Invalid EDM batch ID', { status: 400 });
-  const queued = await queueGuestList(cms, views, env, edmId, listId, `manual-${batchId}`);
-  if (queued < 0) return notFoundView(views, 'EDM or guest list not found.', jsonOnly);
-  return redirect(editorHref(edmId, { flash: `Queued ${queued} email(s)` }));
+  if (!env.EDM_QUEUE_PROGRESS) return mailError(views, 'EDM_QUEUE_PROGRESS must be configured before queueing a blast.', jsonOnly);
+  const progress = await queueGuestList(cms, views, env, edmId, listId, `manual-${batchId}`);
+  if (!progress) return notFoundView(views, 'EDM or guest list not found.', jsonOnly);
+  if (progress.status === 'complete') {
+    return redirect(editorHref(edmId, { flash: `Queued ${progress.next} email(s)` }));
+  }
+  const review = `${ADMIN_BASE}/edm/${edmId}/queue-review?list_id=${listId}&batch_id=${batchId}`;
+  const messages = {
+    retryable: `The queue rejected a chunk. Retry send-list with batch ID ${batchId} to resume from email ${progress.next + 1}.`,
+    review: `The last attempt for batch ${batchId} has an unknown outcome. Check ${review} and record a decision before retrying.`,
+    busy: `Batch ${batchId} is still running. Check ${review} before retrying.`,
+    plan_invalid: 'An email exceeds the queue message size limit. Reduce the email size before sending.',
+    plan_changed: `The recipients or email changed since batch ${batchId} began. Restore the original send plan to resume.`,
+  };
+  const message = messages[progress.status as keyof typeof messages] ?? 'Unable to queue this EDM batch.';
+  const status = progress.status === 'retryable' || progress.status === 'busy' ? 503 : 409;
+  if (jsonOnly) return Response.json({ ...progress, batch_id: batchId, review, message }, { status });
+  const view = await adminView(views, 'EDM queue progress', 'edm-queue-review', {
+    message, reviewHref: review,
+    retryAction: progress.status === 'retryable' ? `${ADMIN_BASE}/edm/${edmId}/send-list` : '',
+    listId, batchId,
+  });
+  return new Response(view.body, { status, headers: view.headers });
 }
 
-async function queueGuestList(cms: CmsClient, views: Fetcher, env: EdmEnv, edmId: number, listId: number, batchId: string): Promise<number> {
-  if (!env.MAIL_QUEUE) throw new Error('MAIL_QUEUE is not configured');
+function queueCheckpoint(env: EdmEnv, edmId: number, listId: number, batchId: string): DurableObjectStub {
+  if (!env.EDM_QUEUE_PROGRESS) throw new Error('EDM_QUEUE_PROGRESS is not configured');
+  const tenant = env.CMS_TENANT_ID || env.CMS_URL;
+  if (!tenant) throw new Error('EDM queue tenant is unavailable');
+  return env.EDM_QUEUE_PROGRESS.getByName(JSON.stringify([tenant, edmId, listId, batchId]));
+}
+
+async function queueProgress(stub: DurableObjectStub, action: string, body?: unknown): Promise<QueueProgress> {
+  const response = await stub.fetch(`https://edm-queue.internal/${action}`, body === undefined ? undefined : {
+    method: 'POST', body: JSON.stringify(body),
+  });
+  if (!response.ok) throw new Error('EDM queue checkpoint is unavailable');
+  return response.json<QueueProgress>();
+}
+
+async function reviewGuestListQueue(request: Request, cms: CmsClient, views: Fetcher, env: EdmEnv, edmId: number, url: URL, jsonOnly: boolean): Promise<Response> {
+  const listId = pageId(url.searchParams.get('list_id') ?? '');
+  const batchId = url.searchParams.get('batch_id');
+  const scheduled = url.searchParams.get('scheduled') === '1';
+  if (!listId || !batchId || !edmBatchToken(batchId) || (scheduled && !/^\d{1,16}$/.test(batchId))) {
+    return Response.json({ error: 'invalid_edm_batch' }, { status: 400 });
+  }
   const [edm, list] = await Promise.all([cms.get(edmId), cms.get(listId)]);
-  if (edm.page_type !== 'edm' || list.page_type !== 'mail_list' || pointer(list.lect, 'edm') !== String(edmId)) return -1;
+  if (edm.page_type !== 'edm' || list.page_type !== 'mail_list' || pointer(list.lect, 'edm') !== String(edmId)) {
+    return Response.json({ error: 'not_found' }, { status: 404 });
+  }
+  if (!env.EDM_QUEUE_PROGRESS) return Response.json({ error: 'edm_queue_checkpoint_unavailable' }, { status: 503 });
+  const stub = queueCheckpoint(env, edmId, listId, `${scheduled ? 'scheduled' : 'manual'}-${batchId}`);
+  const reviewHref = `${ADMIN_BASE}/edm/${edmId}/queue-review?list_id=${listId}&batch_id=${batchId}${scheduled ? '&scheduled=1' : ''}`;
+  if (request.method === 'GET') {
+    const progress = await queueProgress(stub, 'status');
+    if (jsonOnly) return Response.json(progress, { headers: { 'Cache-Control': 'no-store' } });
+    const message = progress.pending
+      ? progress.pending.kind === 'queue'
+        ? `The outcome of queueing emails ${progress.next + 1}–${progress.next + progress.pending.count} is unknown. Check the queue and delivery records before recording a decision.`
+        : 'The billing outcome is unknown. Check the credit ledger before recording a decision.'
+      : progress.status === 'complete' ? 'All emails in this batch have been queued.'
+        : progress.status === 'ready' ? `${progress.next} of ${progress.total} emails have been queued.`
+          : progress.status === 'busy' ? 'The batch is currently running.' : 'This batch has no saved progress.';
+    return adminView(views, 'EDM queue review', 'edm-queue-review', {
+      message, listId, batchId, attempt: progress.pending?.id,
+      reviewAction: progress.pending ? reviewHref : '',
+      retryAction: !scheduled && progress.status === 'ready' ? `${ADMIN_BASE}/edm/${edmId}/send-list` : '',
+    });
+  }
+  const form = await request.formData();
+  const attempt = formText(form, 'attempt');
+  const decision = formText(form, 'decision');
+  if (!attempt || (decision !== 'accepted' && decision !== 'not_accepted')) {
+    return Response.json({ error: 'invalid_review' }, { status: 400 });
+  }
+  const progress = await queueProgress(stub, 'resolve', { attempt, decision });
+  if (jsonOnly) {
+    return Response.json(progress, { status: progress.status === 'stale_review' || progress.status === 'busy' ? 409 : 200 });
+  }
+  return redirect(reviewHref);
+}
+
+async function queueGuestList(cms: CmsClient, views: Fetcher, env: EdmEnv, edmId: number, listId: number, batchId: string): Promise<QueueProgress | null> {
+  const stub = queueCheckpoint(env, edmId, listId, batchId);
+  const previous = await queueProgress(stub, 'status');
+  if (previous.status === 'review' || previous.status === 'complete' || previous.status === 'busy') return previous;
+  const [edm, list] = await Promise.all([cms.get(edmId), cms.get(listId)]);
+  if (edm.page_type !== 'edm' || list.page_type !== 'mail_list' || pointer(list.lect, 'edm') !== String(edmId)) return null;
   const guests = await cms.listAll('guest', { parentId: listId });
 
   const eventId = pageId(pointer(edm.lect, 'event')) ?? pageId(edm.page_id);
   const recipients = guests.filter((guest) => {
     const recipient = attr(guest.lect, 'email');
     return recipient && isEmail(recipient) && !truthyAttr(guest.lect, 'not_send');
-  });
+  }).sort((a, b) => a.id - b.id);
   // Publish before rendering or queueing. If any page or target fails, no
   // delivery is enqueued with a public URL that worker-rsvp cannot resolve.
   await publishRsvpContext(cms, eventId, list, edm, recipients);
@@ -892,15 +984,36 @@ async function queueGuestList(cms: CmsClient, views: Fetcher, env: EdmEnv, edmId
     deliveries.push({ from: values.sender, to: recipient, subject: values.subject, html, text, edmId, guestId: guest.id, tenantId: env.CMS_TENANT_ID, ...headers, ...await deliveryCcHeaders(cms, edm, guest, contacts) });
   }
 
-  await chargeCreditAction(cms, 'send_edm', deliveries.length, {
-    entityType: 'edm',
-    entityId: edmId,
-    note: `Send to guest list ${listId}`,
-    chargeId: `edm-list:${edmId}:${listId}:${batchId}`,
-  });
-
-  for (const chunk of chunks(deliveries, 100)) await env.MAIL_QUEUE.sendBatch(chunk.map((body) => ({ body })));
-  return deliveries.length;
+  const bytes = new TextEncoder();
+  const serialized = deliveries.map((delivery) => JSON.stringify(delivery));
+  // Leave room for the attempt ID and Queue metadata on each message.
+  const sizes = serialized.map((delivery) => bytes.encode(delivery).length + 200);
+  if (sizes.some((size) => size > 120_000)) {
+    return { ...previous, status: 'plan_invalid' };
+  }
+  const digest = await crypto.subtle.digest('SHA-256', bytes.encode(`[${serialized.join(',')}]`));
+  const fingerprint = [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+  // The resume offset addresses the original, ordered delivery plan.
+  let progress = previous;
+  while (progress.status === 'new' || progress.status === 'ready') {
+    const messages: EmailDelivery[] = [];
+    let size = 0;
+    for (let index = progress.next; index < Math.min(deliveries.length, progress.next + 100); index++) {
+      if (size + sizes[index] > 240_000) break;
+      size += sizes[index];
+      messages.push(deliveries[index]);
+    }
+    const next = await queueProgress(stub, 'enqueue', {
+      fingerprint, total: deliveries.length, offset: progress.next, messages, edmId, listId, batchId,
+      tenantId: env.CMS_TENANT_ID, actingUserId: cms.creditActorId,
+    });
+    if (next.status === 'billing_refused' && next.billing) {
+      throw new CmsApiError(next.billing.status, next.billing.code, 'POST', '/credits/charge', next.billing.body);
+    }
+    if (next.status === 'ready' && next.next <= progress.next) return { ...next, status: 'busy' };
+    progress = next;
+  }
+  return progress;
 }
 
 async function emailFor(

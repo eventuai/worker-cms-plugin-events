@@ -1,0 +1,22 @@
+<h1 class="mb-4 text-2xl font-bold text-gray-900">EDM queue review</h1>
+<div class="bg-white rounded-xl border border-gray-200 p-6 space-y-4">
+  <p class="text-sm text-gray-700">{{ message }}</p>
+  {% if reviewHref %}
+    <a class="text-sm font-semibold underline" href="{{ reviewHref }}">Check batch progress</a>
+  {% endif %}
+  {% if reviewAction %}
+    <p class="text-sm text-gray-500">Attempt <code>{{ attempt }}</code></p>
+    <form method="post" action="{{ reviewAction }}" class="flex flex-wrap gap-2">
+      <input type="hidden" name="attempt" value="{{ attempt }}">
+      <button class="rounded-md border border-gray-300 px-3 py-2 text-sm font-semibold" type="submit" name="decision" value="accepted">Confirmed accepted</button>
+      <button class="rounded-md border border-gray-300 px-3 py-2 text-sm font-semibold" type="submit" name="decision" value="not_accepted">Confirmed not accepted</button>
+    </form>
+  {% endif %}
+  {% if retryAction %}
+    <form method="post" action="{{ retryAction }}">
+      <input type="hidden" name="list_id" value="{{ listId }}">
+      <input type="hidden" name="batch_id" value="{{ batchId }}">
+      <button class="rounded-md border border-gray-300 px-3 py-2 text-sm font-semibold" type="submit">Resume queueing</button>
+    </form>
+  {% endif %}
+</div>

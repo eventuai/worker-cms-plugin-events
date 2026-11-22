@@ -1,0 +1,4 @@
+{
+  "sections": { "main": { "type": "edm-queue-review" } },
+  "order": ["main"]
+}

@@ -86,6 +86,8 @@ import {
 // /__plugin/manifest rather than being assembled from constants here.
 import MANIFEST from './manifest.json';
 
+export { EdmQueueProgress } from './edm-queue';
+
 interface PluginEnv extends EdmEnv {
   PLUGIN_SECRET?: string;
   /** Base URL of the CMS Worker (for the Plugin API write-back API), e.g. https://cms.eventuai.com */

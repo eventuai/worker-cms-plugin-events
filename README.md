@@ -148,6 +148,21 @@ overrides the API endpoint (tests).
   required for billing deduplication. Queueing and email delivery have their
   own retry behavior. The queue consumer acknowledges each successful send
   immediately and retries failed messages individually.
+- **Queue progress:** Blasts use the `EDM_QUEUE_PROGRESS` Durable Object
+  binding in `wrangler.toml`. It stores progress per tenant and batch without
+  saving message bodies or recipient email addresses. After a confirmed
+  rejection, resume with the same batch ID to start at the first unqueued
+  message. Scheduled blasts retry confirmed rejections on the next cron tick.
+  Keep the original EDM and recipient list until the batch finishes.
+- **Unknown outcomes:** If acceptance is unclear, the batch pauses. Open the
+  review link from the send response, or use
+  `/admin/plugins/events/edm/<edm-id>/queue-review?list_id=<list-id>&batch_id=<batch-id>`.
+  For scheduled blasts, use the logged batch ID and append `&scheduled=1`.
+  Check queue and delivery records for the attempt shown on the review screen.
+  Choose **Confirmed accepted** to skip the uncertain chunk or **Confirmed not
+  accepted** to send it on the next resume. Leave the batch paused if those
+  records cannot establish the outcome. If billing itself was interrupted,
+  use the CMS credit ledger to review that attempt.
 - **Multi-tenant:** all of the above are plain env vars, and each TENANTS
   record's `vars` overlay the env before delivery — so one tenant can carry its
   own `AWS_SES_*` / `EMAIL_FROM` (e.g. route only that tenant through a

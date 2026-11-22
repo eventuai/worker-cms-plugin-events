@@ -91,6 +91,15 @@ CMS_URL = "https://cms.eventuai.com"
 # queue = "cms-edm-mail"
 # max_concurrency = 1   # required for the admin-configured per-second send limit
 
+# Producer checkpoints are scoped to one tenant and one send batch.
+[[durable_objects.bindings]]
+name = "EDM_QUEUE_PROGRESS"
+class_name = "EdmQueueProgress"
+
+[[migrations]]
+tag = "edm-queue-progress-v1"
+new_sqlite_classes = ["EdmQueueProgress"]
+
 # Scheduled blasts — drain due mail_list rows on a cron tick:
 # [triggers]
 # crons = ["* * * * *"]
