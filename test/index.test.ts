@@ -4555,6 +4555,61 @@ describe('RSVP EDM sending (guest-list controls)', () => {
     expect(sendBatch.mock.calls[0][0][0].body.cc).toEqual(['pa@example.com']);
   });
 
+  it.each(['queue', 'auto'] as const)('charges a retried %s EDM batch only once', async (mode) => {
+    const baseFetch = rsvpEdmFetch();
+    const attempts: string[] = [];
+    const debits = new Map<string, number>();
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input : input.url);
+      if (url.pathname === '/__cms/credits/charge') {
+        const body = JSON.parse(String(init?.body)) as { charge_id: string; key: string; quantity: number };
+        expect(new Headers(init?.headers).get('x-acting-user-id')).toBe('42');
+        expect(body).toMatchObject({ key: 'send_edm', quantity: 1 });
+        expect(body.charge_id).toMatch(/^edm-(list|auto):50:8:/);
+        attempts.push(body.charge_id);
+        if (!debits.has(body.charge_id)) {
+          debits.set(body.charge_id, body.quantity);
+          // The CMS committed the debit, but the response never reached Events.
+          if (attempts.length === 1) throw new Error('charge response lost');
+        }
+        return Response.json({ ok: true, charged: debits.get(body.charge_id), balance: 20, currency: 'credit' });
+      }
+      if (url.pathname === '/__cms/limits') return Response.json({ limits: [] });
+      return baseFetch(input, init);
+    }));
+    const sendBatch = vi.fn(async () => undefined);
+    const send = vi.fn(async () => undefined);
+    const bindings = env({
+      CMS_URL: 'https://cms.test',
+      PLUGIN_SECRET: 'shared-secret',
+      MAIL_QUEUE: { sendBatch },
+      EMAIL: { send },
+      EMAIL_FROM: 'noreply@example.com',
+    });
+    const submit = (batchId: string) => plugin.fetch(request(
+      mode === 'queue' ? '/__plugin/admin/edm/50/send-list' : `/__plugin/admin/rsvp/8/send-edm?quality=good&batch_id=${batchId}`,
+      {
+        method: 'POST',
+        headers: {
+          'x-plugin-secret': 'shared-secret',
+          'x-cms-user': JSON.stringify({ id: 42, email: 'a@b.c', name: 'Admin', role: 'admin' }),
+        },
+        body: mode === 'queue' ? new URLSearchParams({ list_id: '8', batch_id: batchId }) : undefined,
+      },
+    ), bindings);
+
+    expect((await submit('batch-one')).status).toBe(302);
+    expect((await submit('batch-one')).status).toBe(302);
+    expect(attempts).toHaveLength(2);
+    expect(attempts[1]).toBe(attempts[0]);
+    expect([...debits.values()]).toEqual([1]);
+
+    expect((await submit('batch-two')).status).toBe(302);
+    expect(attempts).toHaveLength(3);
+    expect(attempts[2]).not.toBe(attempts[0]);
+    expect([...debits.values()]).toEqual([1, 1]);
+  });
+
   it('renders a guest-specific signed check-in QR in an EDM', async () => {
     vi.stubGlobal('fetch', rsvpEdmFetch(undefined, true));
 

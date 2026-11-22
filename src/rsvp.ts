@@ -27,6 +27,7 @@ import { compactCheckinCode } from './crypto';
 import { qrSvg, qrTicketSvg } from './qr';
 import { materializedCompanionLinks, plusGuestDetails, type PlusGuestDetail } from './plus-guests';
 import {
+  edmBatchToken,
   emailQuality,
   guestWasSentEdm,
   guestRsvpUrl,
@@ -675,8 +676,8 @@ async function guestList(cms: CmsClient, views: Fetcher, listId: number, url: UR
     hasEdm: canManageEmail && mutable && hasEdm,
     edmName: hasEdm ? selectedEdm!.name : '',
     edmEditHref: hasEdm ? `/admin/pages/${selectedEdm!.id}/edit?return_to=${encodeURIComponent(`${ADMIN_BASE}/rsvp/${listId}`)}` : '',
-    autoSendGoodAction: canManageEmail && mutable ? `${ADMIN_BASE}/rsvp/${listId}/send-edm?quality=good` : '',
-    autoSendRiskyAction: canManageEmail && mutable ? `${ADMIN_BASE}/rsvp/${listId}/send-edm?quality=risky` : '',
+    autoSendGoodAction: canManageEmail && mutable ? `${ADMIN_BASE}/rsvp/${listId}/send-edm?quality=good&batch_id=${crypto.randomUUID()}` : '',
+    autoSendRiskyAction: canManageEmail && mutable ? `${ADMIN_BASE}/rsvp/${listId}/send-edm?quality=risky&batch_id=${crypto.randomUUID()}` : '',
     reorderAction: canEdit && mutable && noFilter ? CMS_BATCH_WEIGHT_ACTION : '',
     q,
     selectedStatus: selectedStatus ?? '',
@@ -990,7 +991,10 @@ async function autoSendEdm(request: Request, cms: CmsClient, views: Fetcher, env
   const edm = await resolveListEdm(cms, context.list);
   if (!edm) return listFlash(listId, 'Select an EDM for this list first');
 
-  const quality = new URL(request.url).searchParams.get('quality') === 'risky' ? 'risky' : 'good';
+  const params = new URL(request.url).searchParams;
+  const quality = params.get('quality') === 'risky' ? 'risky' : 'good';
+  const batchId = edmBatchToken(params.get('batch_id'));
+  if (!batchId) return new Response('Invalid EDM batch ID', { status: 400 });
   const guests = await cms.listAll('guest', { pointer: { key: 'mail_list', value: listId } });
   const qualityRecords = await readEmailQuality(cms, guests.map(guest => attr(guest.lect, 'email')));
   const candidates = guests.filter((guest) => {
@@ -1005,6 +1009,7 @@ async function autoSendEdm(request: Request, cms: CmsClient, views: Fetcher, env
     entityType: 'mail_list',
     entityId: listId,
     note: `Auto-send ${quality} EDM ${edm.id}`,
+    chargeId: `edm-auto:${edm.id}:${listId}:${quality}:${batchId}`,
   });
 
   let sent = 0;

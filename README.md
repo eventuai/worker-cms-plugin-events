@@ -141,6 +141,12 @@ overrides the API endpoint (tests).
   (producer + consumer), and **scheduled blasts** the cron trigger — see the
   commented blocks in [`wrangler.toml`](wrangler.toml). Test sends
   (EDM editor → send-test) work without the queue.
+- **Billing retries:** Auto Send forms carry a batch ID. Callers of
+  `POST /edm/:id/send-list` can pass a form field `batch_id` with 1–64 ASCII
+  letters, digits, underscores, or hyphens. Reuse it when retrying the same
+  send and use a new one for a new send. The CMS upgrade for `charge_id` is
+  required for billing deduplication. Queueing and email delivery have their
+  own retry behavior.
 - **Multi-tenant:** all of the above are plain env vars, and each TENANTS
   record's `vars` overlay the env before delivery — so one tenant can carry its
   own `AWS_SES_*` / `EMAIL_FROM` (e.g. route only that tenant through a

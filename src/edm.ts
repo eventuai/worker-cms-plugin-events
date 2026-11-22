@@ -655,7 +655,7 @@ export async function dispatchDueMailLists(cms: CmsClient, views: Fetcher, env: 
     const edmId = pageId(pointer(list.lect, 'edm'));
     if (!edmId || Number.isNaN(scheduledAt) || scheduledAt > now || attr(list.lect, 'blasted_at')) continue;
     try {
-      const count = await queueGuestList(cms, views, env, edmId, list.id);
+      const count = await queueGuestList(cms, views, env, edmId, list.id, `scheduled-${scheduledAt}`);
       if (count < 0) continue;
       queued += count;
       await cms.update(list.id, { lect: { ...list.lect, blasted_at: new Date().toISOString() } });
@@ -834,16 +834,25 @@ async function assignGuestList(request: Request, cms: CmsClient, views: Fetcher,
   return redirect(editorHref(edmId));
 }
 
+/** A submitted batch token identifies one send, including a retry of that send. */
+export function edmBatchToken(value: string | null): string | null {
+  if (value === null) return crypto.randomUUID();
+  return /^[A-Za-z0-9_-]{1,64}$/.test(value) ? value : null;
+}
+
 async function sendGuestList(request: Request, cms: CmsClient, views: Fetcher, env: EdmEnv, edmId: number, jsonOnly = false): Promise<Response> {
   if (!env.MAIL_QUEUE) return mailError(views, 'MAIL_QUEUE must be configured before sending to a guest list.', jsonOnly);
-  const listId = pageId(formText(await request.formData(), 'list_id'));
+  const form = await request.formData();
+  const listId = pageId(formText(form, 'list_id'));
   if (!listId) return redirect(editorHref(edmId));
-  const queued = await queueGuestList(cms, views, env, edmId, listId);
+  const batchId = edmBatchToken(form.has('batch_id') ? formText(form, 'batch_id') : null);
+  if (!batchId) return new Response('Invalid EDM batch ID', { status: 400 });
+  const queued = await queueGuestList(cms, views, env, edmId, listId, `manual-${batchId}`);
   if (queued < 0) return notFoundView(views, 'EDM or guest list not found.', jsonOnly);
   return redirect(editorHref(edmId, { flash: `Queued ${queued} email(s)` }));
 }
 
-async function queueGuestList(cms: CmsClient, views: Fetcher, env: EdmEnv, edmId: number, listId: number): Promise<number> {
+async function queueGuestList(cms: CmsClient, views: Fetcher, env: EdmEnv, edmId: number, listId: number, batchId: string): Promise<number> {
   if (!env.MAIL_QUEUE) throw new Error('MAIL_QUEUE is not configured');
   const [edm, list] = await Promise.all([cms.get(edmId), cms.get(listId)]);
   if (edm.page_type !== 'edm' || list.page_type !== 'mail_list' || pointer(list.lect, 'edm') !== String(edmId)) return -1;
@@ -883,23 +892,12 @@ async function queueGuestList(cms: CmsClient, views: Fetcher, env: EdmEnv, edmId
     deliveries.push({ from: values.sender, to: recipient, subject: values.subject, html, text, edmId, guestId: guest.id, tenantId: env.CMS_TENANT_ID, ...headers, ...await deliveryCcHeaders(cms, edm, guest, contacts) });
   }
 
-  // Metered credit charge (manifest key `send_edm`, priced host-side; free
-  // until an admin sets a price). Charged before queueing so an insufficient
-  // balance blocks the blast — a 402 propagates to the friendly error panel.
-  // Any other billing failure (older host, transient error) must never block
-  // sending, so it only logs.
-  if (deliveries.length && cms.hasActingUser) {
-    try {
-      await cms.chargeCredits('send_edm', deliveries.length, {
-        entityType: 'edm',
-        entityId: edmId,
-        note: `Send to guest list ${listId}`,
-      });
-    } catch (error) {
-      if (error instanceof CmsApiError && error.status === 402) throw error;
-      console.error('[events-suite] send_edm charge failed (non-blocking)', error);
-    }
-  }
+  await chargeCreditAction(cms, 'send_edm', deliveries.length, {
+    entityType: 'edm',
+    entityId: edmId,
+    note: `Send to guest list ${listId}`,
+    chargeId: `edm-list:${edmId}:${listId}:${batchId}`,
+  });
 
   for (const chunk of chunks(deliveries, 100)) await env.MAIL_QUEUE.sendBatch(chunk.map((body) => ({ body })));
   return deliveries.length;

@@ -528,13 +528,21 @@ export async function chargeCreditAction(
   cms: CmsClient,
   key: string,
   quantity = 1,
-  opts: { entityType?: string; entityId?: string | number; note?: string } = {},
+  opts: { entityType?: string; entityId?: string | number; note?: string; chargeId?: string } = {},
 ): Promise<void> {
   if (!cms.hasActingUser || quantity <= 0) return;
   try {
-    await cms.chargeCredits(key, quantity, opts);
+    if (opts.chargeId) {
+      // The published decorator predates chargeId. Use the same authenticated
+      // transport until Events can update to a release exposing that option.
+      await cms.request('POST', '/credits/charge', {
+        body: { key, quantity, entity_type: opts.entityType, entity_id: opts.entityId, note: opts.note, charge_id: opts.chargeId },
+      });
+    } else {
+      await cms.chargeCredits(key, quantity, opts);
+    }
   } catch (error) {
-    if (error instanceof CmsApiError && error.status === 402) throw error;
+    if (error instanceof CmsApiError && (error.status === 402 || (opts.chargeId && error.status === 409))) throw error;
     console.error(`[events-suite] ${key} charge failed (non-blocking)`, error);
   }
 }
