@@ -146,7 +146,8 @@ overrides the API endpoint (tests).
   letters, digits, underscores, or hyphens. Reuse it when retrying the same
   send and use a new one for a new send. The CMS upgrade for `charge_id` is
   required for billing deduplication. Queueing and email delivery have their
-  own retry behavior.
+  own retry behavior. The queue consumer acknowledges each successful send
+  immediately and retries failed messages individually.
 - **Multi-tenant:** all of the above are plain env vars, and each TENANTS
   record's `vars` overlay the env before delivery — so one tenant can carry its
   own `AWS_SES_*` / `EMAIL_FROM` (e.g. route only that tenant through a

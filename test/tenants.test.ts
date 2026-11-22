@@ -132,7 +132,7 @@ describe('multi-tenant email queue', () => {
       VIEWS: { fetch: async () => new Response('{}') } as unknown as Fetcher,
     };
 
-    const message = (body: Record<string, unknown>) => ({ body } as unknown as Message<unknown>);
+    const message = (body: Record<string, unknown>) => ({ body, ack: vi.fn() } as unknown as Message<unknown>);
     await plugin.queue({
       messages: [
         message({ to: 'a@example.com', subject: 's', html: '<p>x</p>', text: 'x', edmId: 1, tenantId: CMS1 }),
@@ -145,5 +145,32 @@ describe('multi-tenant email queue', () => {
       ['a@example.com', 'one@example.com'],
       ['b@example.com', 'two@example.com'],
     ]);
+  });
+
+  it('acknowledges successful sends and retries only the failed message', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ limits: [] })));
+    const send = vi.fn(async ({ to }: { to: string }) => {
+      if (to === 'failed@example.com') throw new Error('temporary provider failure');
+    });
+    const message = (to: string) => ({
+      id: to.split('@')[0],
+      body: { to, subject: 's', html: '<p>x</p>', text: 'x', edmId: 1, tenantId: CMS1 },
+      ack: vi.fn(),
+      retry: vi.fn(),
+    });
+    const first = message('first@example.com');
+    const failed = message('failed@example.com');
+    const last = message('last@example.com');
+
+    await plugin.queue({ messages: [first, failed, last] } as unknown as MessageBatch<unknown>,
+      twoTenantEnv({ EMAIL: { send }, EMAIL_FROM: 'global@example.com' }));
+
+    expect(send).toHaveBeenCalledTimes(3);
+    expect(first.ack).toHaveBeenCalledOnce();
+    expect(last.ack).toHaveBeenCalledOnce();
+    expect(failed.retry).toHaveBeenCalledOnce();
+    expect(failed.ack).not.toHaveBeenCalled();
+    expect(first.retry).not.toHaveBeenCalled();
+    expect(last.retry).not.toHaveBeenCalled();
   });
 });

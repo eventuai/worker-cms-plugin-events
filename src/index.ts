@@ -252,6 +252,7 @@ export default {
         // A queued delivery for a tenant that no longer exists must not fall
         // back to another tenant's sender configuration.
         console.error(`[events-suite] dropping queued email for unknown tenant ${message.body.tenantId}`);
+        message.ack();
         continue;
       }
       const deliveryEnv = tenant ? tenantClientEnv(env, tenant) : env;
@@ -265,7 +266,14 @@ export default {
         message.retry({ delaySeconds: 60 });
         continue;
       }
-      await deliverQueuedEmail(deliveryEnv, message.body, rate);
+      try {
+        await deliverQueuedEmail(deliveryEnv, message.body, rate);
+      } catch {
+        console.error('[events-suite] queued email failed', { messageId: message.id, edmId: message.body.edmId });
+        message.retry();
+        continue;
+      }
+      message.ack();
     }
   },
 
