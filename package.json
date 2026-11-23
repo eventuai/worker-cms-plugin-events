@@ -7,6 +7,7 @@
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
     "test": "vitest run",
+    "test:edm-queue:workerd": "node --test test/edm-queue.workerd.mjs",
     "typecheck": "tsc --noEmit",
     "kv:setup": "cms-plugin-kv-setup",
     "kv:setup:preview": "cms-plugin-kv-setup --preview"

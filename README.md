@@ -154,6 +154,10 @@ overrides the API endpoint (tests).
   rejection, resume with the same batch ID to start at the first unqueued
   message. Scheduled blasts retry confirmed rejections on the next cron tick.
   Keep the original EDM and recipient list until the batch finishes.
+  Run `npm run test:edm-queue:workerd` to exercise the checkpoint with local
+  Workerd and Queues. The test injects a confirmed rejection before the second
+  chunk, restarts Workerd with the same SQLite storage, and verifies that only
+  the remaining emails reach the queue consumer.
 - **Unknown outcomes:** If acceptance is unclear, the batch pauses. Open the
   review link from the send response, or use
   `/admin/plugins/events/edm/<edm-id>/queue-review?list_id=<list-id>&batch_id=<batch-id>`.
