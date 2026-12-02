@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { primaryGuestWorkflow } from '../src/primary-guests';
 import { qualityDelivery, qualitySlug, readEmailQuality } from '../src/email-quality-records';
+const KEY = { EMAIL_QUALITY_KEY: 'test-quality-key' };
 import { CmsApiError, type CmsClient, type CmsPage } from '../src/cms';
 import { renderView } from '../src/templates/liquid';
 import worker from '../src/index';
@@ -76,11 +77,11 @@ describe('shared email quality contract', () => {
     expect(qualityDelivery(undefined, 'good')).toBe('good');
   });
   it('normalizes hashed lookup identities, handles unavailable optional capability and surfaces real failures', async () => {
-    expect(await qualitySlug(' ADA@example.com ')).toBe(await qualitySlug('ada@example.com'));
+    expect(await qualitySlug(KEY, ' ADA@example.com ')).toBe(await qualitySlug(KEY, 'ada@example.com'));
     const denied = { request: vi.fn(async () => { throw new CmsApiError(403, 'forbidden', 'GET', '/pages'); }) } as unknown as CmsClient;
-    expect(await readEmailQuality(denied, ['ada@example.com'])).toEqual(new Map());
-    await expect(readEmailQuality(denied, ['ada@example.com'], false)).rejects.toThrow();
+    expect(await readEmailQuality(denied, KEY, ['ada@example.com'])).toEqual(new Map());
+    await expect(readEmailQuality(denied, KEY, ['ada@example.com'], false)).rejects.toThrow();
     const broken = { request: vi.fn(async () => { throw new Error('network unavailable'); }) } as unknown as CmsClient;
-    await expect(readEmailQuality(broken, ['ada@example.com'])).rejects.toThrow(/network/);
+    await expect(readEmailQuality(broken, KEY, ['ada@example.com'])).rejects.toThrow(/network/);
   });
 });

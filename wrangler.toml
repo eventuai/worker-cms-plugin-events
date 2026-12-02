@@ -25,6 +25,9 @@ binding = "CF_VERSION_METADATA"
 # dedicated secret — shown in the CMS admin under Plugins → (this plugin) → Edit
 # → Shared secret (each plugin has its own, so one can be rotated/revoked alone):
 #   wrangler secret put PLUGIN_SECRET
+#
+# Same value as the Contacts Worker's, to find email quality records by slug:
+#   wrangler secret put EMAIL_QUALITY_KEY
 
 # ── Multi-tenant mode (several CMS hosts → this one plugin) ────────────────────
 # Bind a KV namespace and add one record per connected CMS; CMS_URL/PLUGIN_SECRET

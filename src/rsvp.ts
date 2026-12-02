@@ -1,5 +1,5 @@
 import { primaryGuestWorkflow } from './primary-guests';
-import { readEmailQuality, qualityDelivery, qualityEmail, qualityStatus } from './email-quality-records';
+import { readEmailQuality, qualityDelivery, qualityEmail, qualityStatus, type QualityKeyEnv } from './email-quality-records';
 import { ImportValidationError, readImportSheets, sheetObjects, objectsCsv } from './import-upload';
 import { guestIdentityMatcher, incomingSourceNo, storedSourceNo, validateSourceNumbers } from './guest-import-identity';
 import { qrCaption, qrImageRevision } from './qr-labels';
@@ -239,7 +239,7 @@ interface GuestQrTicket {
   svg: string;
 }
 
-export interface RsvpEnv extends EdmEnv {
+export interface RsvpEnv extends EdmEnv, QualityKeyEnv {
   /** Browser Run binding used only for downloadable QR ticket PNGs. */
   BROWSER?: BrowserRun;
 }
@@ -414,7 +414,7 @@ export async function handleRsvpAdmin(
     return reorderGuests(request, cms, listId);
   }
 
-  return guestList(cms, views, listId, url, jsonOnly, access);
+  return guestList(cms, env, views, listId, url, jsonOnly, access);
 }
 
 /**
@@ -613,7 +613,7 @@ async function createGuestList(request: Request, cms: CmsClient): Promise<Respon
   return redirect(`${ADMIN_BASE}/rsvp/${list.id}`);
 }
 
-async function guestList(cms: CmsClient, views: Fetcher, listId: number, url: URL, jsonOnly = false, access?: EventAdminAccess): Promise<Response> {
+async function guestList(cms: CmsClient, env: QualityKeyEnv, views: Fetcher, listId: number, url: URL, jsonOnly = false, access?: EventAdminAccess): Promise<Response> {
   const canEdit = access?.canEdit ?? true;
   const canDelete = access?.canDelete ?? true;
   const canImportExport = access?.canImportExport ?? true;
@@ -645,7 +645,7 @@ async function guestList(cms: CmsClient, views: Fetcher, listId: number, url: UR
   const selectedCustomFieldParam = url.searchParams.get('cf')?.trim() ?? '';
   const selectedCustomField = customFields.find((field) => field.key === selectedCustomFieldParam || field.legacyKey === selectedCustomFieldParam) ?? null;
 
-  const qualityRecords = await readEmailQuality(cms, guests.map(guest => attr(guest.lect, 'email')));
+  const qualityRecords = await readEmailQuality(cms, env, guests.map(guest => attr(guest.lect, 'email')));
   return adminView(views, `${context.list.name} — RSVP`, 'guest-list', {
     eventName: context.event?.name ?? 'Event',
     eventHref: context.event ? `${ADMIN_BASE}/events/${context.event.id}` : `${ADMIN_BASE}/rsvp`,
@@ -985,7 +985,7 @@ async function copyGuestRsvpLink(request: Request, cms: CmsClient, views: Fetche
 
 /** Batch-sends the list's EDM to every guest of a given email quality that hasn't
  *  been sent yet and isn't paused. Backs the "Auto Send (Good/Risky)" buttons. */
-async function autoSendEdm(request: Request, cms: CmsClient, views: Fetcher, env: EdmEnv, listId: number): Promise<Response> {
+async function autoSendEdm(request: Request, cms: CmsClient, views: Fetcher, env: RsvpEnv, listId: number): Promise<Response> {
   const context = await guestListContext(cms, listId);
   if (!context) return new Response('not found', { status: 404 });
   const edm = await resolveListEdm(cms, context.list);
@@ -996,7 +996,7 @@ async function autoSendEdm(request: Request, cms: CmsClient, views: Fetcher, env
   const batchId = edmBatchToken(params.get('batch_id'));
   if (!batchId) return new Response('Invalid EDM batch ID', { status: 400 });
   const guests = await cms.listAll('guest', { pointer: { key: 'mail_list', value: listId } });
-  const qualityRecords = await readEmailQuality(cms, guests.map(guest => attr(guest.lect, 'email')));
+  const qualityRecords = await readEmailQuality(cms, env, guests.map(guest => attr(guest.lect, 'email')));
   const candidates = guests.filter((guest) => {
     const paused = truthyAttr(guest.lect, 'not_send');
     const matches = qualityDelivery(qualityRecords.get(qualityEmail(attr(guest.lect, 'email'))), emailQuality(attr(guest.lect, 'email'))) === quality;

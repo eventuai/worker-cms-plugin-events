@@ -19,7 +19,7 @@ const views = { async fetch(input: RequestInfo | URL) {
   }
   return new Response('not found', { status: 404 });
 } } as Fetcher;
-const env = { CMS_URL: 'https://cms.test', PLUGIN_SECRET: 'secret', SIGN_KEY: 'public-key', PUBLIC_BASE_URL: 'https://rsvp.test', VIEWS: views };
+const env = { CMS_URL: 'https://cms.test', PLUGIN_SECRET: 'secret', SIGN_KEY: 'public-key', PUBLIC_BASE_URL: 'https://rsvp.test', EMAIL_QUALITY_KEY: 'test-quality-key', VIEWS: views };
 function request(path: string, options: { post?: boolean; json?: boolean; user?: object } = {}) {
   return new Request(`https://events.test${path}`, { method: options.post ? 'POST' : 'GET', headers: { 'x-plugin-secret': 'secret', ...(options.json ? { Accept: 'application/json' } : {}), ...(options.user ? { 'x-cms-user': JSON.stringify(options.user) } : {}) } });
 }

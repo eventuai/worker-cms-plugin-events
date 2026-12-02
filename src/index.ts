@@ -1,4 +1,5 @@
 import { bulkDeleteGuestLists } from './bulk-guest-lists';
+import { QualityKeyMissingError } from './email-quality-records';
 import { ImportValidationError } from './import-upload';
 import { latestGuestResponseDate } from './guest-response';
 // ============================================================
@@ -528,6 +529,7 @@ async function handleAdmin(request: Request, env: PluginEnv, url: URL, ctx?: Exe
     return await eventsList(cms, env.VIEWS, url, jsonOnly, access);
   } catch (error) {
     if (error instanceof ImportValidationError) return errorPanel(env.VIEWS, error.message, false, wantsJson(url));
+    if (error instanceof QualityKeyMissingError) return errorPanel(env.VIEWS, error.message, false, jsonOnly);
     if (error instanceof CmsApiError) {
       // The host rejects creates that would cross an admin-configured quota
       // (Plugins → Limits) with 409 limit_exceeded. Nothing was written.

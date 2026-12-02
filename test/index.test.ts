@@ -67,7 +67,7 @@ async function renderedText(response: Response): Promise<string> {
 }
 
 function env(overrides: Partial<PluginEnv> = {}): PluginEnv {
-  const bindings = { VIEWS: views(), ...overrides };
+  const bindings = { VIEWS: views(), EMAIL_QUALITY_KEY: 'test-quality-key', ...overrides };
   if (bindings.MAIL_QUEUE && !bindings.EDM_QUEUE_PROGRESS) {
     bindings.EDM_QUEUE_PROGRESS = queueCheckpoints({
       CMS_URL: bindings.CMS_URL, PLUGIN_SECRET: bindings.PLUGIN_SECRET,

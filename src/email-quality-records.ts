@@ -16,18 +16,43 @@ export function qualityDelivery(record: CmsPage | undefined, fallback: 'good' | 
   const status = qualityStatus(record.lect);
   return status === 'verified' ? 'good' : status === 'invalid' ? 'invalid' : 'risky';
 }
-export async function qualitySlug(email: string): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(qualityEmail(email)));
-  return 'eq-' + Array.from(new Uint8Array(digest), value => value.toString(16).padStart(2, '0')).join('');
+
+// Records are found by slug, and the address itself is a sealed lect field, so
+// neither the slug nor the page name may reveal it. The slug is an HMAC under
+// EMAIL_QUALITY_KEY, shared by every plugin that reads these records; changing
+// the key orphans every record. Records from before the key carry an unkeyed
+// SHA-256 slug and the address as their name until the contacts plugin re-keys
+// them, so reads look up both slugs.
+export interface QualityKeyEnv { EMAIL_QUALITY_KEY?: string }
+export const QUALITY_RECORD_NAME = 'Email quality record';
+export class QualityKeyMissingError extends Error {
+  constructor() { super('Set the EMAIL_QUALITY_KEY secret (wrangler secret put EMAIL_QUALITY_KEY) so email quality records can be found and saved.'); }
 }
+const hex = (bytes: ArrayBuffer): string => Array.from(new Uint8Array(bytes), value => value.toString(16).padStart(2, '0')).join('');
+/** Slug for each address, keyed with one imported key. */
+export async function qualitySlugs(env: QualityKeyEnv, emails: string[]): Promise<string[]> {
+  if (!env.EMAIL_QUALITY_KEY) throw new QualityKeyMissingError();
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(env.EMAIL_QUALITY_KEY), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  return Promise.all(emails.map(async email => 'eqk-' + hex(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(qualityEmail(email))))));
+}
+export async function qualitySlug(env: QualityKeyEnv, email: string): Promise<string> {
+  return (await qualitySlugs(env, [email]))[0];
+}
+export async function legacyQualitySlug(email: string): Promise<string> {
+  return 'eq-' + hex(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(qualityEmail(email))));
+}
+export const isLegacyQualityRecord = (page: Pick<CmsPage, 'slug' | 'name'>): boolean => !page.slug.startsWith('eqk-') || page.name !== QUALITY_RECORD_NAME;
 /** Exact lookups in bounded batches; reports are private draft pages, never published. */
-export async function readEmailQuality(cms: Pick<CmsClient, 'request'>, emails: string[], optional = true): Promise<Map<string, CmsPage>> {
+export async function readEmailQuality(cms: Pick<CmsClient, 'request'>, env: QualityKeyEnv, emails: string[], optional = true): Promise<Map<string, CmsPage>> {
   const wanted = [...new Set(emails.map(qualityEmail).filter(Boolean))];
   const wantedSet = new Set(wanted);
-  const slugs = await Promise.all(wanted.map(qualitySlug));
+  const keyed = await qualitySlugs(env, wanted);
+  const legacy = await Promise.all(wanted.map(legacyQualitySlug));
   const result = new Map<string, CmsPage>();
-  for (let offset = 0; offset < slugs.length; offset += 200) {
-    const params = new URLSearchParams({ page_type: 'email_quality', slugs: slugs.slice(offset, offset + 200).join(','), limit: '500' });
+  // Two slugs per address keeps each request within the API's 500-slug cap.
+  for (let offset = 0; offset < wanted.length; offset += 200) {
+    const slugs = [...keyed.slice(offset, offset + 200), ...legacy.slice(offset, offset + 200)];
+    const params = new URLSearchParams({ page_type: 'email_quality', slugs: slugs.join(','), limit: '500' });
     let pages: CmsPage[];
     try { pages = (await cms.request<{ pages: CmsPage[] }>('GET', `/pages?${params}`)).pages; }
     catch (error) {
