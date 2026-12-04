@@ -73,6 +73,15 @@ const IMPORT_CREATE_BATCH = 25;
  */
 const IMPORT_PASS_WRITE_BUDGET = 40;
 
+/**
+ * Wall-clock time one import/confirm pass may spend before handing back the
+ * progress page. A URL-transport host aborts the plugin request after 15s, and
+ * against a slow host (a self-hosted CMS behind a tunnel) 40 sequential writes
+ * take far longer than that. Kept well under the limit so the pass still has
+ * time to finish its last write and render.
+ */
+const IMPORT_PASS_TIME_BUDGET_MS = 8_000;
+
 /** Maximum pointer values accepted by the generic CMS page search API. */
 const CMS_POINTER_VALUES_LIMIT = 500;
 
@@ -106,12 +115,17 @@ export async function guestsByMailList(cms: CmsClient, lists: CmsPage[], q = '')
 const IMPORT_FIELDS = [
   'source_no', 'no', 'zh_hant_name', 'zh_hans_name', 'first_name', 'last_name', 'display_name', 'bio', 'email', 'phone', 'organization', 'job_title',
   'plus_guests', 'status', 'prefer_language', 'color_tag', 'cc', 'remarks', 'paired_qrcode',
+  'prefix', 'nationality', 'wechat', 'picture', 'not_send', 'max_main_checkin', 'total_guests', 'primary_guest',
+  'checkin_remark', 'qrcode_remark', 'qrcode_label',
 ] as const;
 
 const IMPORT_FIELD_LABELS: Record<string, string> = {
   source_no: 'Source No.', no: 'Guest number', zh_hant_name: 'Traditional Chinese name', zh_hans_name: 'Simplified Chinese name', first_name: 'First name', display_name: 'Display name', bio: 'Bio', last_name: 'Last name', email: 'Email', phone: 'Phone', organization: 'Organisation',
   job_title: 'Job title', plus_guests: 'Plus guests', status: 'Status',
   prefer_language: 'Language', color_tag: 'Color tag', cc: 'CC', remarks: 'Remarks', paired_qrcode: 'Paired badge QR code',
+  prefix: 'Prefix', nationality: 'Nationality', wechat: 'WeChat', picture: 'Picture', not_send: 'Pause email sends',
+  max_main_checkin: 'Max main check-ins', total_guests: 'Total guests', primary_guest: 'Primary guest',
+  checkin_remark: 'Check-in remark', qrcode_remark: 'QR code remark', qrcode_label: 'QR code label',
 };
 
 interface GuestListContext {
@@ -1876,6 +1890,7 @@ export async function previewEventGuestImport(request: Request, cms: CmsClient, 
 }
 
 export async function confirmEventGuestImport(request: Request, cms: CmsClient, views: Fetcher, eventId: number, source: GuestImportSource, jsonOnly = false): Promise<Response> {
+  const startedAt = Date.now();
   const event = await cms.get(eventId);
   if (event.page_type !== 'event') return new Response('not found', { status: 404 });
 
@@ -1899,7 +1914,7 @@ export async function confirmEventGuestImport(request: Request, cms: CmsClient, 
   const confirmAction = `${ADMIN_BASE}/events/${eventId}/import/confirm`;
   const backHref = `${ADMIN_BASE}/events/${eventId}/all-guests`;
 
-  const pass = new ImportPass();
+  const pass = new ImportPass(startedAt);
   let existingGuestsByList: Map<string, CmsPage[]>;
   try {
     const matchedLists = groups
@@ -2089,6 +2104,7 @@ interface IncomingGuest {
   createDefaults?: ContactFields;
   custom: Record<string, string>; // rsvp-custom-* / rsvp_custom_* attrs stored flat in lect
   checkin?: Array<Record<string, string>>;
+  plusOneLabels?: string[]; // plus_one_qrcode_label, plus_one_2_qrcode_label, … ('' = keep stored)
 }
 
 /**
@@ -2159,6 +2175,9 @@ function importGuestFromValue(value: (...names: string[]) => string): IncomingGu
   const rawColor = v('color_tag', 'color');
   const color = normalizeAssignableColor(rawColor);
   if (color === null) throw new ImportValidationError(`Unknown color tag “${rawColor}”.`);
+  const rawNotSend = v('not_send');
+  const notSend = importSwitch(rawNotSend);
+  if (notSend === null) throw new ImportValidationError(`Unknown not_send value “${rawNotSend}” (use yes or no).`);
   // Raw values only — an absent/blank column must stay blank so it never counts
   // as a change against an existing guest. Defaults are applied on create.
   const values: Record<string, string> = {
@@ -2182,13 +2201,47 @@ function importGuestFromValue(value: (...names: string[]) => string): IncomingGu
     cc: v('cc', 'cc_email'),
     remarks: v('remarks', 'notes'),
     paired_qrcode: v('paired_qrcode', 'paired_qr_code', 'badge_qrcode', 'badge_qr_code', 'rfid_badge_qrcode'),
+    prefix: v('prefix'),
+    nationality: v('nationality'),
+    wechat: v('wechat'),
+    picture: v('picture'),
+    not_send: notSend,
+    max_main_checkin: v('max_main_checkin'),
+    total_guests: v('total_guests'),
+    primary_guest: v('primary_guest'),
+    checkin_remark: v('checkin_remark'),
+    qrcode_remark: v('qrcode_remark'),
+    qrcode_label: v('qrcode_label'),
   };
+  const plusOneLabels = PLUS_ONE_LABEL_COLUMNS.map((column) => v(column));
+  while (plusOneLabels.length && !plusOneLabels[plusOneLabels.length - 1]) plusOneLabels.pop();
   const checkin = importedCheckin(
     v('checkin_status', 'rsvp_custom_checkin_status'),
     v('checkin_date', 'rsvp_custom_checkin_date'),
     v('checkin_message', 'rsvp_custom_checkin_message'),
   );
-  return { id: rawId, name, explicitName, values, custom: {}, checkin: checkin ?? undefined };
+  return { id: rawId, name, explicitName, values, custom: {}, checkin: checkin ?? undefined, plusOneLabels: plusOneLabels.length ? plusOneLabels : undefined };
+}
+
+/** Legacy per-companion badge label columns, in plus-guest order. */
+const PLUS_ONE_LABEL_COLUMNS = ['plus_one_qrcode_label', 'plus_one_2_qrcode_label', 'plus_one_3_qrcode_label', 'plus_one_4_qrcode_label'];
+
+/** Export header for the plus-guest badge label at `index` (legacy names; see PLUS_ONE_LABEL_COLUMNS). */
+function plusOneLabelHeader(index: number): string {
+  return index === 0 ? 'plus_one_qrcode_label' : `plus_one_${index + 1}_qrcode_label`;
+}
+
+function plusOneLabels(lect: Record<string, unknown>): string[] {
+  return items(lect, 'plus_one_qrcode').map((item) => attr(item, 'label'));
+}
+
+/** Import cell → stored switch value ('yes'/'no'), '' when blank, null when unrecognised. */
+function importSwitch(value: string): string | null {
+  const normalized = value.trim().toLowerCase();
+  if (!normalized) return '';
+  if (['true', 'yes', '1', 'on'].includes(normalized)) return 'yes';
+  if (['false', 'no', '0', 'off'].includes(normalized)) return 'no';
+  return null;
 }
 
 /** Fallback identity key after explicit Source No./number/ID/contact matching. */
@@ -2208,6 +2261,7 @@ function incomingToCreateInput(guest: IncomingGuest, eventId: number | null, lis
   const input = guestPageInput(guest.name, fields, eventId, listId);
   if (guest.id) input.id = guest.id;
   if (guest.checkin) input.lect = { ...input.lect, checkin: guest.checkin };
+  if (guest.plusOneLabels) input.lect = { ...input.lect, plus_one_qrcode: guest.plusOneLabels.map((label) => ({ label })) };
   if (Object.keys(guest.custom).length) input.lect = { ...input.lect, ...guest.custom };
   return input;
 }
@@ -2266,6 +2320,24 @@ function diffGuest(guest: IncomingGuest, existing: CmsPage): { lect: Record<stri
     lect.checkin = guest.checkin;
     changes.push(...importCheckinChanges(guest.checkin));
   }
+  if (guest.plusOneLabels) {
+    // Blank cells keep the stored label; the whole array is PUT because the
+    // host merges lect at the top level only. Other per-companion keys survive.
+    const stored = items(existing.lect, 'plus_one_qrcode');
+    const length = Math.max(stored.length, guest.plusOneLabels.length);
+    const next: Array<Record<string, unknown>> = [];
+    let changed = false;
+    for (let index = 0; index < length; index += 1) {
+      const prev = attr(stored[index] ?? {}, 'label').trim();
+      const label = (guest.plusOneLabels[index] ?? '').trim().replace(/\s+/g, ' ') || prev;
+      next.push({ ...(stored[index] ?? {}), label });
+      if (label !== prev) {
+        changed = true;
+        changes.push({ label: `Plus guest ${index + 1} QR code label`, from: prev, to: label, add: prev === '' });
+      }
+    }
+    if (changed) lect.plus_one_qrcode = next;
+  }
   return { lect, changes };
 }
 
@@ -2314,6 +2386,7 @@ function classifyImport(incoming: IncomingGuest[], existingGuests: CmsPage[], ev
         const value = field === 'first_name' || field === 'last_name' ? localized(input.lect!, field) : attr(input.lect!, field);
         add(IMPORT_FIELD_LABELS[field], value);
       }
+      guest.plusOneLabels?.forEach((label, index) => add(`Plus guest ${index + 1} QR code label`, label));
       for (const [key, value] of Object.entries(guest.custom)) add(importCustomLabel(key), value);
       if (guest.checkin) changes.push(...importCheckinChanges(guest.checkin));
       return { name: guest.name, email, state: 'new', changes };
@@ -2411,9 +2484,14 @@ class ImportPass {
   listsCreated = 0;
   spent = 0;
   capped = false;
+  /** `startedAt`: when the request arrived, so the reads before the writes count too. */
+  constructor(private readonly startedAt = Date.now()) {}
 
+  /** Out of budget. The time limit only applies after a write, so every pass can progress. */
   get done(): boolean {
-    return this.capped || this.spent >= IMPORT_PASS_WRITE_BUDGET;
+    return this.capped
+      || this.spent >= IMPORT_PASS_WRITE_BUDGET
+      || (this.spent > 0 && Date.now() - this.startedAt >= IMPORT_PASS_TIME_BUDGET_MS);
   }
 
   get progressed(): boolean {
@@ -2615,6 +2693,7 @@ async function importLimitWarning(cms: CmsClient, listId: number, toCreate: numb
  * other pages.
  */
 async function confirmImportGuests(request: Request, cms: CmsClient, views: Fetcher, listId: number, source: GuestImportSource, jsonOnly = false): Promise<Response> {
+  const startedAt = Date.now();
   const context = await guestListContext(cms, listId);
   if (!context) return new Response('not found', { status: 404 });
   const form = await request.formData();
@@ -2633,7 +2712,7 @@ async function confirmImportGuests(request: Request, cms: CmsClient, views: Fetc
   const confirmAction = `${ADMIN_BASE}/rsvp/${listId}/import/confirm`;
   const backHref = `${ADMIN_BASE}/rsvp/${listId}`;
 
-  const pass = new ImportPass();
+  const pass = new ImportPass(startedAt);
   let applied;
   try {
     applied = await applyImportPlan(cms, pass, creates, updates, assignNewIds);
@@ -2767,7 +2846,8 @@ async function exportGuests(cms: CmsClient, listId: number): Promise<Response> {
   await chargeCreditAction(cms, 'export_guests', 1, { entityType: 'mail_list', entityId: listId });
   const pages = await cms.listAll('guest', { pointer: { key: 'mail_list', value: listId } });
   const customHeaders = guestExportCustomHeaders(pages);
-  const headers = ['id', 'name', 'first_name', 'last_name', 'display_name', 'bio', 'email', 'phone', 'organization', 'job_title', 'plus_guests', 'status', 'prefer_language', 'cc', 'remarks', 'paired_qrcode', 'checked_in', 'source_no', ...customHeaders];
+  const plusOneCount = guestExportPlusOneCount(pages);
+  const headers = ['id', 'name', 'first_name', 'last_name', 'display_name', 'bio', 'email', 'phone', 'organization', 'job_title', 'plus_guests', 'status', 'prefer_language', 'cc', 'remarks', 'paired_qrcode', 'checked_in', 'source_no', ...guestExportExtraHeaders(plusOneCount), ...customHeaders];
   const rows = pages.map((guest) => {
     const values = guestValues(guest);
     const customValues = guestExportCustomValues(guest);
@@ -2777,6 +2857,7 @@ async function exportGuests(cms: CmsClient, listId: number): Promise<Response> {
       values.name, names.first_name, names.last_name, values.display_name, values.bio, values.email, values.phone, values.organization, values.job_title,
       values.plus_guests, values.status, values.prefer_language, values.cc, values.remarks, values.paired_qrcode,
       checkins(guest.lect).length ? 'yes' : 'no', values.source_no,
+      ...guestExportExtraValues(guest, values, plusOneCount),
       ...customHeaders.map((header) => customValues[header] ?? ''),
     ];
   });
@@ -2792,7 +2873,8 @@ async function exportGuests(cms: CmsClient, listId: number): Promise<Response> {
 /**
  * Exports every guest across all of an event's lists as a single CSV (one row
  * per guest, with the originating list name). The legacy app produced a
- * multi-sheet workbook; a flat CSV with a `mail_list` column is the equivalent.
+ * multi-sheet workbook; a flat CSV with a `guest_list_name` column (the legacy
+ * CSV's name, which the event import reads back) is the equivalent.
  */
 export async function exportEventGuests(cms: CmsClient, eventId: number): Promise<Response> {
   const event = await cms.get(eventId);
@@ -2805,7 +2887,8 @@ export async function exportEventGuests(cms: CmsClient, eventId: number): Promis
 
   const guests = guestsByList.flat();
   const customHeaders = guestExportCustomHeaders(guests);
-  const headers = ['id', 'mail_list', 'name', 'first_name', 'last_name', 'display_name', 'bio', 'email', 'phone', 'organization', 'job_title', 'plus_guests', 'status', 'prefer_language', 'cc', 'remarks', 'paired_qrcode', 'checked_in', 'source_no', ...customHeaders];
+  const plusOneCount = guestExportPlusOneCount(guests);
+  const headers = ['id', 'guest_list_name', 'name', 'first_name', 'last_name', 'display_name', 'bio', 'email', 'phone', 'organization', 'job_title', 'plus_guests', 'status', 'prefer_language', 'cc', 'remarks', 'paired_qrcode', 'checked_in', 'source_no', ...guestExportExtraHeaders(plusOneCount), ...customHeaders];
   const rows: string[][] = [];
   lists.forEach((list, index) => {
     for (const guest of guestsByList[index] ?? []) {
@@ -2817,6 +2900,7 @@ export async function exportEventGuests(cms: CmsClient, eventId: number): Promis
         list.name, values.name, names.first_name, names.last_name, values.display_name, values.bio, values.email, values.phone, values.organization, values.job_title,
         values.plus_guests, values.status, values.prefer_language, values.cc, values.remarks, values.paired_qrcode,
         checkins(guest.lect).length ? 'yes' : 'no', values.source_no,
+        ...guestExportExtraValues(guest, values, plusOneCount),
         ...customHeaders.map((header) => customValues[header] ?? ''),
       ]);
     }
@@ -2829,6 +2913,35 @@ export async function exportEventGuests(cms: CmsClient, eventId: number): Promis
       'content-disposition': `attachment; filename="${safeFilename(event.name)}-all-guests.csv"`,
     },
   });
+}
+
+/**
+ * Guest fields exported after the core columns, as [header, guestValues key].
+ * Header names follow the legacy guest-list CSV so a file round-trips through
+ * the import.
+ */
+const GUEST_EXPORT_EXTRA_FIELDS: Array<[string, string]> = [
+  ['contact_id', 'contact'], ['no', 'no'], ['prefix', 'prefix'], ['zh_hant_name', 'zh_hant_name'], ['zh_hans_name', 'zh_hans_name'],
+  ['nationality', 'nationality'], ['wechat', 'wechat'], ['picture', 'picture'], ['color_tag', 'color_tag'], ['not_send', 'not_send'],
+  ['max_main_checkin', 'max_main_checkin'], ['total_guests', 'total_guests'], ['primary_guest', 'primary_guest'],
+  ['checkin_remark', 'checkin_remark'], ['qrcode_remark', 'qrcode_remark'], ['qrcode_label', 'qrcode_label'],
+];
+
+function guestExportPlusOneCount(guests: CmsPage[]): number {
+  return guests.reduce((count, guest) => {
+    const labels = plusOneLabels(guest.lect);
+    while (labels.length && !labels[labels.length - 1]) labels.pop();
+    return Math.max(count, labels.length);
+  }, 0);
+}
+
+function guestExportExtraHeaders(plusOneCount: number): string[] {
+  return [...GUEST_EXPORT_EXTRA_FIELDS.map(([header]) => header), ...Array.from({ length: plusOneCount }, (_, index) => plusOneLabelHeader(index))];
+}
+
+function guestExportExtraValues(guest: CmsPage, values: Record<string, string>, plusOneCount: number): string[] {
+  const labels = plusOneLabels(guest.lect);
+  return [...GUEST_EXPORT_EXTRA_FIELDS.map(([, key]) => values[key] ?? ''), ...Array.from({ length: plusOneCount }, (_, index) => labels[index] ?? '')];
 }
 
 /**

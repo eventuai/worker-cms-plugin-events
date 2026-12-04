@@ -1644,7 +1644,7 @@ describe('events admin', () => {
     expect(response.headers.get('content-type')).toContain('text/csv');
     expect(response.headers.get('content-disposition')).toContain('launch-all-guests.csv');
     const csv = await renderedText(response);
-    expect(csv).toContain('"mail_list","name"');
+    expect(csv).toContain('"guest_list_name","name"');
     expect(csv).toContain('"VIP","Ada"');
     expect(csv).toContain('"General","Grace"');
     expect(csv).toContain('"ada@x.io"');

@@ -221,3 +221,80 @@ it.each(['/rsvp/8/import', '/events/7/import'])('uses Import / Export to review 
   expect(applied.status).toBe(302);
   expect(f.writes).toEqual([{ method: 'PUT', body: { lect: { color_tag: 'purple' } } }]);
 });
+
+describe('legacy guest-list CSV columns', () => {
+  const header = 'guest_list_name,id,name,picture,not_send,max_main_checkin,contact_id,no,status,prefix,nationality,prefer_language,zh_hant_name,zh_hans_name,first_name,last_name,company,job_title,primary_email,cc_email,phone,wechat,remarks,plus_guests,total_guests,color,qrcode,checkin_remark,qrcode_remark,primary_guest,rsvp_status,checkin_status,checkin_date,checkin_message,qrcode_label,plus_one_qrcode_label,plus_one_2_qrcode_label';
+  const row = (label = 'Mrs. Doe') => `VIP,,John Doe,https://img.test/j.png,true,="1",,,To be invited,Mr.,Chinese,,,,John,Doe,Acme,CEO,john@example.com,,="+85212345678",jdoe,,="1",,blue,,Chairman of Acme,Desk B,,,undo-main-attendee,"2026-10-29T10:29:39.987Z, 2026-10-29T10:29:43.345Z","checked-in, undid",Mr. John Doe,${label},`;
+
+  it('previews, stores, re-imports as a no-op and exports the legacy-only fields', async () => {
+    const f = setup([]);
+    const csv = `${header}\n${row()}\n`;
+    const preview = await worker.fetch(request('/events/7/import', upload(new File([csv], 'legacy.csv'))), env);
+    const changes = JSON.stringify(await preview.json());
+    for (const text of ['Nationality', 'Chinese', 'WeChat', 'jdoe', 'Pause email sends', 'Check-in remark', 'Chairman of Acme', 'QR code label', 'Plus guest 1 QR code label', 'Mrs. Doe', 'Max main check-ins']) expect(changes).toContain(text);
+    expect(f.writes).toHaveLength(0);
+
+    const confirm = () => worker.fetch(request('/events/7/import/confirm', new URLSearchParams({ csv })), env);
+    expect((await confirm()).status).toBe(302);
+    const created = f.pages.find(p => p.page_type === 'guest')!;
+    expect(created.lect).toMatchObject({
+      prefix: 'Mr.', nationality: 'Chinese', wechat: 'jdoe', picture: 'https://img.test/j.png', not_send: 'yes', max_main_checkin: '1',
+      checkin_remark: 'Chairman of Acme', qrcode_remark: 'Desk B', qrcode_label: 'Mr. John Doe', color_tag: 'blue', organization: 'Acme',
+      plus_one_qrcode: [{ label: 'Mrs. Doe' }],
+    });
+    // An undone check-in in the legacy log is not a check-in.
+    expect(created.lect.checkin).toBeUndefined();
+    const writes = f.writes.length;
+    expect((await confirm()).status).toBe(302);
+    expect(f.writes).toHaveLength(writes);
+
+    const exported = await (await worker.fetch(new Request('https://events.test/__plugin/admin/events/7/export', { headers: { 'x-plugin-secret': 'secret', 'x-cms-user': JSON.stringify({ id: '1', pii_reveal: true }) } }), env)).text();
+    const [exportHeader, exportRow] = exported.split('\n');
+    expect(exportHeader).toContain('"guest_list_name"');
+    for (const column of ['contact_id', 'prefix', 'nationality', 'wechat', 'color_tag', 'not_send', 'checkin_remark', 'qrcode_label', 'plus_one_qrcode_label']) expect(exportHeader).toContain(`"${column}"`);
+    expect(exportRow).toContain('"Chairman of Acme"');
+    expect(exportRow).toContain('"Mrs. Doe"');
+    // The export reads back as unchanged.
+    const reimport = await worker.fetch(request('/events/7/import', upload(new File([exported], 'export.csv'))), env);
+    expect((await reimport.json() as { data: { updateCount: number; newCount: number } }).data).toMatchObject({ newCount: 0, updateCount: 0 });
+  });
+
+  it('updates only a changed plus-guest label and keeps other companion data', async () => {
+    const existing = guest(11, '');
+    existing.name = 'Mr. John Doe';
+    existing.lect = { ...existing.lect, email: 'john@example.com', plus_one_qrcode: [{ label: 'Old', extra: 'keep' }, { label: 'Second' }] };
+    const f = setup([existing]);
+    const csv = 'name,primary_email,plus_one_qrcode_label,plus_one_2_qrcode_label\nMr. John Doe,john@example.com,New,\n';
+    expect((await worker.fetch(request('/rsvp/8/import/confirm', new URLSearchParams({ csv })), env)).status).toBe(302);
+    const put = f.writes.find(w => w.method === 'PUT')!;
+    expect(put.body.lect).toEqual({ plus_one_qrcode: [{ label: 'New', extra: 'keep' }, { label: 'Second' }] });
+  });
+
+  it('rejects an unrecognised not_send value before writing', async () => {
+    const f = setup([]);
+    const result = await worker.fetch(request('/rsvp/8/import/confirm', new URLSearchParams({ csv: 'name,not_send\nAda,maybe\n' })), env);
+    expect(JSON.stringify(await result.json())).toContain('not_send');
+    expect(f.writes).toHaveLength(0);
+  });
+});
+
+describe('import pass time budget', () => {
+  it('hands back an auto-continuing progress page before a slow host times the request out', async () => {
+    const f = setup([]);
+    let now = 1_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const inner = globalThis.fetch;
+    // Each host call takes 1.5s, like a slow self-hosted CMS behind a tunnel.
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => { now += 1_500; return inner(input, init); });
+    const csv = `name\n${Array.from({ length: 200 }, (_, i) => `Guest ${i}`).join('\n')}\n`;
+    const start = now;
+    const response = await worker.fetch(request('/rsvp/8/import/confirm', new URLSearchParams({ csv })), env);
+    const body = await response.json() as { template: string; data: { auto: boolean; createdCount: number } };
+    expect(body.template).toBe('guest-import-progress');
+    expect(body.data.auto).toBe(true);
+    expect(body.data.createdCount).toBeGreaterThan(0);
+    expect(now - start).toBeLessThan(15_000);
+    expect(f.pages.filter(p => p.page_type === 'guest').length).toBe(body.data.createdCount);
+    vi.restoreAllMocks();
+  });
+});
