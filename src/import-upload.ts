@@ -1,6 +1,20 @@
 /** Request-local spreadsheet decoding. Binary workbooks are loaded lazily on import only. */
 export interface ImportSheet { name: string; rows: string[][] }
-export class ImportValidationError extends Error {}
+/** A guest record an import error names: the import row, or a guest already in the CMS. */
+export interface ImportConflictRecord {
+  source: 'import' | 'cms';
+  id: string;
+  name: string;
+  email: string;
+  no: string;
+  sourceNo: string;
+  href: string;
+}
+export class ImportValidationError extends Error {
+  constructor(message: string, readonly records: ImportConflictRecord[] = []) {
+    super(message);
+  }
+}
 export const IMPORT_MAX_BYTES = 10 * 1024 * 1024;
 const MAX_ROWS = 50_000;
 export function csvText(rows: string[][]): string {

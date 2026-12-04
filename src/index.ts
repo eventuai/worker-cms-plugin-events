@@ -536,7 +536,17 @@ async function handleAdmin(request: Request, env: PluginEnv, url: URL, ctx?: Exe
     if (eventId) return await eventDashboard(cms, env.VIEWS, eventId, url, jsonOnly, access);
     return await eventsList(cms, env.VIEWS, url, jsonOnly, access);
   } catch (error) {
-    if (error instanceof ImportValidationError) return errorPanel(env.VIEWS, error.message, false, wantsJson(url));
+    if (error instanceof ImportValidationError) {
+      // Back to the upload form this import came from (list- or event-wide).
+      const importAt = segments.indexOf('import');
+      return adminView(env.VIEWS, 'Import stopped', 'error', {
+        headingKey: 'events.views.error.import_stopped',
+        message: error.message,
+        showConfig: false,
+        records: error.records,
+        backHref: importAt > 0 ? `/admin/plugins/events/${segments.slice(0, importAt + 1).join('/')}` : '',
+      }, wantsJson(url));
+    }
     if (error instanceof QualityKeyMissingError) return errorPanel(env.VIEWS, error.message, false, jsonOnly);
     if (error instanceof CmsApiError) {
       // The host rejects creates that would cross an admin-configured quota

@@ -6,6 +6,7 @@ import worker from '../src/index';
 import { explicitGuestMatch, storedSourceNo, validateSourceNumbers } from '../src/guest-import-identity';
 import { readImportSheets, sheetObjects } from '../src/import-upload';
 import type { CmsPage, CmsPageInput } from '../src/cms';
+import { renderView } from '../src/templates/liquid';
 
 const env = { CMS_URL: 'https://cms.test', PLUGIN_SECRET: 'secret', VIEWS: { async fetch(input: RequestInfo | URL) {
   try { return new Response(await readFile(fileURLToPath(new URL(`../views${new URL(String(input)).pathname}`, import.meta.url).href), 'utf8')); }
@@ -296,5 +297,34 @@ describe('import pass time budget', () => {
     expect(now - start).toBeLessThan(15_000);
     expect(f.pages.filter(p => p.page_type === 'guest').length).toBe(body.data.createdCount);
     vi.restoreAllMocks();
+  });
+});
+
+describe('import identity error details', () => {
+  function numbered(id: number, name: string, email: string): CmsPage {
+    const page = guest(id, '', name, email);
+    page.lect = { ...page.lect, no: '484' };
+    return page;
+  }
+  it.each([['/rsvp/8/import/confirm', '/admin/plugins/events/rsvp/8/import'], ['/events/7/import/confirm', '/admin/plugins/events/events/7/import']])('%s lists the import row and the clashing guests, with a way back', async (path, backHref) => {
+    const f = setup([numbered(11, 'Ada', 'ada@example.com'), numbered(12, 'Grace', 'grace@example.com')]);
+    const csv = 'guest_list_name,name,primary_email,no\nVIP,Ada Lovelace,ada@example.com,="484"\n';
+    const response = await worker.fetch(request(path, new URLSearchParams({ csv })), env);
+    const body = await response.json() as { template: string; data: { message: string; backHref: string; records: Array<Record<string, string>> } };
+    expect(body.template).toBe('error');
+    expect(body.data.message).toContain('guest number “484” belongs to multiple guests');
+    expect(body.data.backHref).toBe(backHref);
+    expect(body.data.records).toEqual([
+      expect.objectContaining({ source: 'import', name: 'Ada Lovelace', email: 'ada@example.com', no: '484' }),
+      expect.objectContaining({ source: 'cms', id: '11', name: 'Ada', email: 'ada@example.com', no: '484', href: '/admin/plugins/events/rsvp/8/guests/11' }),
+      expect.objectContaining({ source: 'cms', id: '12', name: 'Grace', email: 'grace@example.com', href: '/admin/plugins/events/rsvp/8/guests/12' }),
+    ]);
+    expect(f.writes).toHaveLength(0);
+
+    const page = await worker.fetch(new Request(`https://events.test/__plugin/admin${path}`, { method: 'POST', headers: { 'x-plugin-secret': 'secret', 'x-cms-user': JSON.stringify({ id: '1', pii_reveal: true }) }, body: new URLSearchParams({ csv }) }), env);
+    const html = await renderView(env.VIEWS, page.headers.get('x-cms-view-path')!, await page.json() as Record<string, unknown>);
+    expect(html).toContain(`href="${backHref}"`);
+    expect(html).toContain('href="/admin/plugins/events/rsvp/8/guests/12"');
+    expect(html).toContain('grace@example.com');
   });
 });

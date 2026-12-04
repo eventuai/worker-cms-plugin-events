@@ -1,8 +1,39 @@
-<div class="flex items-center justify-between gap-4 mb-4"><h1 class="text-2xl font-bold text-gray-900">{{ heading | default: 'Cannot reach the CMS' }}</h1></div>
+<div class="flex items-center justify-between gap-4 mb-4"><h1 class="text-2xl font-bold text-gray-900">{% if headingKey != blank %}{{ headingKey | t }}{% else %}{{ heading | default: 'Cannot reach the CMS' }}{% endif %}</h1>
+  {% if backHref != blank %}<a class="inline-flex h-10 items-center justify-center gap-2 rounded-lg border border-gray-300 bg-white px-4 text-sm font-semibold text-gray-700 hover:bg-gray-50" href="{{ backHref }}">{{ "events.views.error.back" | t }}</a>{% endif %}
+</div>
 <div class="bg-white rounded-xl shadow-sm border border-gray-200 p-6">
   <p class="text-sm text-gray-500">{{ message }}</p>
   {% if showConfig %}
   <p class="text-sm text-gray-500" style="margin-top:.75rem">{{ "events.views.error.set" | t }} <code class="bg-gray-100 px-1 py-0.5 rounded text-xs font-mono">CMS_URL</code> {{ "events.views.error.and" | t }} <code class="bg-gray-100 px-1 py-0.5 rounded text-xs font-mono">PLUGIN_SECRET</code> {{ "events.views.error.on_this_plugin_worker" | t }}
   {{ "events.views.error.secret_note" | t }}</p>
+  {% endif %}
+  {% if records.size > 0 %}
+  <p class="mt-4 text-sm text-gray-500">{{ "events.views.error.records_note" | t }}</p>
+  <div class="overflow-x-auto w-full mt-3">
+  <table class="w-full min-w-[560px] text-left">
+    <thead class="bg-gray-50 border-b border-gray-200">
+      <tr>
+        <th class="px-3 py-2 text-xs font-semibold text-gray-500">{{ "events.views.error.record" | t }}</th>
+        <th class="px-3 py-2 text-xs font-semibold text-gray-500">{{ "events.views.error.guest_id" | t }}</th>
+        <th class="px-3 py-2 text-xs font-semibold text-gray-500">{{ "events.views.error.name" | t }}</th>
+        <th class="px-3 py-2 text-xs font-semibold text-gray-500">{{ "events.views.error.email" | t }}</th>
+        <th class="px-3 py-2 text-xs font-semibold text-gray-500">{{ "events.views.error.guest_number" | t }}</th>
+        <th class="px-3 py-2 text-xs font-semibold text-gray-500">{{ "events.views.error.source_no" | t }}</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for record in records %}
+      <tr class="border-b border-gray-200">
+        <td class="px-3 py-2 text-sm text-gray-500">{% if record.source == 'import' %}{{ "events.views.error.import_row" | t }}{% else %}{{ "events.views.error.in_cms" | t }}{% endif %}</td>
+        <td class="px-3 py-2 text-sm text-gray-900">{% if record.href != blank %}<a class="text-indigo-600 hover:underline" href="{{ record.href }}">{{ record.id }}</a>{% else %}{{ record.id }}{% endif %}</td>
+        <td class="px-3 py-2 text-sm text-gray-900">{{ record.name }}</td>
+        <td class="px-3 py-2 text-sm text-gray-900">{{ record.email }}</td>
+        <td class="px-3 py-2 text-sm text-gray-900">{{ record.no }}</td>
+        <td class="px-3 py-2 text-sm text-gray-900">{{ record.sourceNo }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  </div>
   {% endif %}
 </div>

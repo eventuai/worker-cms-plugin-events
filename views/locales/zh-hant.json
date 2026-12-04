@@ -86,7 +86,18 @@
         "and": "及",
         "on_this_plugin_worker": "於此外掛 Worker 上",
         "secret_note": "（密鑰必須與 CMS 管理介面顯示的值相同），然後重新載入。",
-        "set": "請設定"
+        "set": "請設定",
+        "back": "返回",
+        "import_stopped": "匯入已停止",
+        "records_note": "以下是匯入列，以及此名單中與其衝突的現有賓客。請修正檔案（或賓客資料）後重新匯入；此列之前已匯入的資料均已儲存。",
+        "record": "記錄",
+        "import_row": "匯入列",
+        "in_cms": "此名單中",
+        "guest_id": "賓客 ID",
+        "name": "姓名",
+        "email": "電郵",
+        "guest_number": "賓客編號",
+        "source_no": "來源編號"
       },
       "event_archive": {
         "archive_event": "封存活動",

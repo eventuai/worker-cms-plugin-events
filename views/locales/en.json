@@ -86,7 +86,18 @@
         "and": "and",
         "on_this_plugin_worker": "on this plugin Worker",
         "secret_note": "(the secret must match the value shown in the CMS admin), then reload.",
-        "set": "Set"
+        "set": "Set",
+        "back": "Back",
+        "import_stopped": "Import stopped",
+        "records_note": "The import row and the guests already in this list that it conflicts with. Fix the file (or the guests) and import again; rows imported before this one were saved.",
+        "record": "Record",
+        "import_row": "Import row",
+        "in_cms": "In this list",
+        "guest_id": "Guest ID",
+        "name": "Name",
+        "email": "Email",
+        "guest_number": "Guest number",
+        "source_no": "Source No."
       },
       "event_archive_progress": {
         "archiving_event": "Archiving event…",
