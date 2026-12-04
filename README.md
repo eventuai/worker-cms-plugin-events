@@ -292,6 +292,19 @@ Guest-list and event imports accept CSV, XLSX and XLS files. Event imports read 
 
 Uploads are limited to 10 MB, 100 sheets, 50,000 rows per workbook and 512 columns per sheet; normalized preview data is capped at 20 MB. Contact workbook and UTF-8 vCard compatibility lives in the import-export plugin, reached through the contacts plugin's import links.
 
+Events uses Import / Export's `ImportFiles` service binding for workbook
+decoding and to stage the reviewed source for up to one hour. Events keeps the
+list-scoped preview, match rules, and apply actions. Confirm and continuation
+send the import ID, scoped to the CMS tenant, signed-in user, and target event
+or list. Contacts imports use the same decoder and staging storage through
+Import / Export's admin screens.
+
+Deploy the Import / Export Worker with the `ImportFiles` entrypoint before
+deploying the Events Worker with the binding. For local development, run
+`npm run dev -- -c wrangler.toml -c ../cms-plugin-import-export/wrangler.toml`
+from this directory. Standalone Events configurations can omit the service
+binding to use the local decoder and existing review form.
+
 ## Restored staff operations
 
 The event guest-list screen supports selecting and deleting multiple lists. It checks every selected list against the event and protects Adhoc before writes. Guests are trashed before their list, in bounded passes with continuation and a manual retry when a pass makes no progress. Archived events and users without delete permission cannot run the action.

@@ -1,6 +1,7 @@
 import { primaryGuestWorkflow } from './primary-guests';
 import { readEmailQuality, qualityDelivery, qualityEmail, qualityStatus, type QualityKeyEnv } from './email-quality-records';
-import { ImportValidationError, readImportSheets, sheetObjects, objectsCsv } from './import-upload';
+import { ImportValidationError, sheetObjects, objectsCsv, type ImportSheet } from './import-upload';
+import { GuestImportSource, type GuestImportEnv, type GuestImportFormSource } from './guest-import-source';
 import { guestIdentityMatcher, incomingSourceNo, storedSourceNo, validateSourceNumbers } from './guest-import-identity';
 import { qrCaption, qrImageRevision } from './qr-labels';
 import { primaryEdmEmail, assistantCcEmails } from './contact-email';
@@ -239,7 +240,7 @@ interface GuestQrTicket {
   svg: string;
 }
 
-export interface RsvpEnv extends EdmEnv, QualityKeyEnv {
+export interface RsvpEnv extends EdmEnv, QualityKeyEnv, GuestImportEnv {
   /** Browser Run binding used only for downloadable QR ticket PNGs. */
   BROWSER?: BrowserRun;
 }
@@ -340,8 +341,9 @@ export async function handleRsvpAdmin(
   }
   if (segments[1] === 'import') {
     if (!canImportExport) return forbidden();
-    if (segments[2] === 'confirm' && request.method === 'POST') return confirmImportGuests(request, cms, views, listId, jsonOnly);
-    if (request.method === 'POST') return previewImportGuests(request, cms, views, listId, jsonOnly);
+    const source = new GuestImportSource(env, request, `rsvp/${listId}`);
+    if (segments[2] === 'confirm' && request.method === 'POST') return confirmImportGuests(request, cms, views, listId, source, jsonOnly);
+    if (request.method === 'POST') return previewImportGuests(request, cms, views, listId, source, jsonOnly);
     return guestImport(cms, views, listId, jsonOnly);
   }
 
@@ -1830,7 +1832,7 @@ export async function eventGuestImport(cms: CmsClient, views: Fetcher, eventId: 
  * routes individual rows; workbook sheets otherwise use their own list names.
  * Missing lists are created under the event before their guests are added.
  */
-export async function previewEventGuestImport(request: Request, cms: CmsClient, views: Fetcher, eventId: number, jsonOnly = false): Promise<Response> {
+export async function previewEventGuestImport(request: Request, cms: CmsClient, views: Fetcher, eventId: number, source: GuestImportSource, jsonOnly = false): Promise<Response> {
   const event = await cms.get(eventId);
   if (event.page_type !== 'event') return new Response('not found', { status: 404 });
 
@@ -1840,7 +1842,7 @@ export async function previewEventGuestImport(request: Request, cms: CmsClient, 
     return redirect(`${ADMIN_BASE}/events/${eventId}/import`);
   }
 
-  const csv = await guestUploadCsv(file as File, true);
+  const csv = guestUploadCsv(await source.readWorkbook(file as File), true);
   const groups = parseEventImportGroups(csv);
   {
     const hydrated = await resolveImportContacts(cms, groups.flatMap(group => group.guests), false);
@@ -1869,17 +1871,17 @@ export async function previewEventGuestImport(request: Request, cms: CmsClient, 
     unchangedCount: preview.unchangedCount,
     newListCount: preview.newListCount,
     groups: preview.groups,
-    csv,
+    ...await source.stage(csv),
   }, jsonOnly);
 }
 
-export async function confirmEventGuestImport(request: Request, cms: CmsClient, views: Fetcher, eventId: number, jsonOnly = false): Promise<Response> {
+export async function confirmEventGuestImport(request: Request, cms: CmsClient, views: Fetcher, eventId: number, source: GuestImportSource, jsonOnly = false): Promise<Response> {
   const event = await cms.get(eventId);
   if (event.page_type !== 'event') return new Response('not found', { status: 404 });
 
   const form = await request.formData();
   const mode = formText(form, 'mode') || 'new_and_update';
-  const csv = formText(form, 'csv');
+  const { csv, fields } = await source.load(form);
   const assignNewIds = formText(form, 'assign_new_ids') === '1';
   const groups = parseEventImportGroups(csv);
   {
@@ -1911,7 +1913,7 @@ export async function confirmEventGuestImport(request: Request, cms: CmsClient, 
       heading,
       confirmAction,
       backHref,
-      csv,
+      source: fields,
       mode,
       assignNewIds,
       pass,
@@ -1961,7 +1963,7 @@ export async function confirmEventGuestImport(request: Request, cms: CmsClient, 
       applied = await applyImportPlan(cms, pass, creates, updates, assignNewIds);
     } catch (error) {
       if (!(error instanceof ImportIdConflictError)) throw error;
-      return importIdConflictView(views, jsonOnly, error, { heading, confirmAction, backHref, csv, mode });
+      return importIdConflictView(views, jsonOnly, error, { heading, confirmAction, backHref, source: fields, mode });
     }
     remaining += creates.length - applied.created + (updates.length - applied.updated);
   }
@@ -1975,7 +1977,7 @@ export async function confirmEventGuestImport(request: Request, cms: CmsClient, 
     heading,
     confirmAction,
     backHref,
-    csv,
+    source: fields,
     mode,
     assignNewIds,
     pass,
@@ -2461,8 +2463,8 @@ async function applyImportPlan(
 }
 
 /**
- * Shown when a confirm pass ran out of budget with work left. Carries the raw
- * CSV + mode back in a form that auto-resubmits to the same confirm URL while
+ * Shown when a confirm pass ran out of budget with work left. Carries the upload
+ * reference and mode back in a form that auto-resubmits to the same confirm URL while
  * the pass is making progress; a pass that wrote nothing (e.g. the overhead
  * reads alone exhausted the runtime cap) renders a manual retry instead, so a
  * stuck import can never auto-loop.
@@ -2471,7 +2473,7 @@ function importProgressView(views: Fetcher, jsonOnly: boolean, data: {
   heading: string;
   confirmAction: string;
   backHref: string;
-  csv: string;
+  source: GuestImportFormSource;
   mode: string;
   pass: ImportPass;
   remainingLabel: string;
@@ -2481,7 +2483,7 @@ function importProgressView(views: Fetcher, jsonOnly: boolean, data: {
     heading: data.heading,
     confirmAction: data.confirmAction,
     backHref: data.backHref,
-    csv: data.csv,
+    ...data.source,
     mode: data.mode,
     assignNewIds: data.assignNewIds ? '1' : '',
     createdCount: data.pass.created,
@@ -2493,7 +2495,7 @@ function importProgressView(views: Fetcher, jsonOnly: boolean, data: {
 
 /**
  * Shown when a create asked for a CSV `id` the CMS already uses. The retry
- * button resubmits the same CSV with `assign_new_ids=1`, which lets the host
+ * button resubmits the same import with `assign_new_ids=1`, which lets the host
  * generate fresh ids for just the conflicting rows (rows whose id is free
  * still keep it).
  */
@@ -2501,14 +2503,14 @@ function importIdConflictView(views: Fetcher, jsonOnly: boolean, error: ImportId
   heading: string;
   confirmAction: string;
   backHref: string;
-  csv: string;
+  source: GuestImportFormSource;
   mode: string;
 }): Promise<Response> {
   return adminView(views, 'Import ID conflict', 'guest-import-conflict', {
     heading: data.heading,
     confirmAction: data.confirmAction,
     backHref: data.backHref,
-    csv: data.csv,
+    ...data.source,
     mode: data.mode,
     guestName: error.guestName,
     requestedId: error.requestedId ? String(error.requestedId) : '',
@@ -2517,11 +2519,10 @@ function importIdConflictView(views: Fetcher, jsonOnly: boolean, error: ImportId
 
 /**
  * Step 1 of import: parse the CSV, classify each row against the list (new /
- * update-with-diff / unchanged), and render the preview — no writes. The raw CSV
- * (not the expanded plan) rides to confirm in a hidden field so the round-trip
- * body stays small; confirm re-parses and re-classifies it.
+ * update-with-diff / unchanged), and render the preview before any CMS writes.
+ * Confirm re-parses the source and re-classifies it against the current list.
  */
-async function previewImportGuests(request: Request, cms: CmsClient, views: Fetcher, listId: number, jsonOnly = false): Promise<Response> {
+async function previewImportGuests(request: Request, cms: CmsClient, views: Fetcher, listId: number, source: GuestImportSource, jsonOnly = false): Promise<Response> {
   const context = await guestListContext(cms, listId);
   if (!context) return new Response('not found', { status: 404 });
   const form = await request.formData();
@@ -2530,7 +2531,7 @@ async function previewImportGuests(request: Request, cms: CmsClient, views: Fetc
     return redirect(`${ADMIN_BASE}/rsvp/${listId}/import`);
   }
 
-  const csv = await guestUploadCsv(file as File, false);
+  const csv = guestUploadCsv(await source.readWorkbook(file as File), false);
   const incoming = await resolveImportContacts(cms, parseImportRows(csv));
   if (!incoming.length) {
     return adminView(views, `Import guests — ${context.list.name}`, 'guest-import', {
@@ -2556,7 +2557,7 @@ async function previewImportGuests(request: Request, cms: CmsClient, views: Fetc
     updateCount: plan.update.length,
     unchangedCount: plan.rows.filter((row) => row.state === 'unchanged').length,
     guests: plan.rows,
-    csv,
+    ...await source.stage(csv),
     limitWarning: await importLimitWarning(cms, listId, plan.create.length),
     creditWarning: await importCreditWarning(cms, plan.create.length),
   }, jsonOnly);
@@ -2605,7 +2606,7 @@ async function importLimitWarning(cms: CmsClient, listId: number, toCreate: numb
 }
 
 /**
- * Step 2 of import: re-parse the CSV carried from the preview, re-classify it
+ * Step 2 of import: reload and re-parse the reviewed CSV, re-classify it
  * against the list's current guests, and apply per the chosen mode —
  * `new_only`, `update_only`, or `new_and_update`. Creates run in adaptive small
  * batches so normal imports are fast while oversized CMS requests split down on
@@ -2613,12 +2614,12 @@ async function importLimitWarning(cms: CmsClient, listId: number, toCreate: numb
  * keeps the round-trip body small and means the client can't smuggle writes to
  * other pages.
  */
-async function confirmImportGuests(request: Request, cms: CmsClient, views: Fetcher, listId: number, jsonOnly = false): Promise<Response> {
+async function confirmImportGuests(request: Request, cms: CmsClient, views: Fetcher, listId: number, source: GuestImportSource, jsonOnly = false): Promise<Response> {
   const context = await guestListContext(cms, listId);
   if (!context) return new Response('not found', { status: 404 });
   const form = await request.formData();
   const mode = formText(form, 'mode') || 'new_and_update';
-  const csv = formText(form, 'csv');
+  const { csv, fields } = await source.load(form);
   const assignNewIds = formText(form, 'assign_new_ids') === '1';
   const incoming = await resolveImportContacts(cms, parseImportRows(csv));
   if (!incoming.length) return redirect(`${ADMIN_BASE}/rsvp/${listId}/import`);
@@ -2638,7 +2639,7 @@ async function confirmImportGuests(request: Request, cms: CmsClient, views: Fetc
     applied = await applyImportPlan(cms, pass, creates, updates, assignNewIds);
   } catch (error) {
     if (!(error instanceof ImportIdConflictError)) throw error;
-    return importIdConflictView(views, jsonOnly, error, { heading, confirmAction, backHref, csv, mode });
+    return importIdConflictView(views, jsonOnly, error, { heading, confirmAction, backHref, source: fields, mode });
   }
   const remaining = creates.length - applied.created + (updates.length - applied.updated);
   if (!remaining) return redirect(backHref);
@@ -2647,7 +2648,7 @@ async function confirmImportGuests(request: Request, cms: CmsClient, views: Fetc
     heading,
     confirmAction,
     backHref,
-    csv,
+    source: fields,
     mode,
     assignNewIds,
     pass,
@@ -3998,8 +3999,7 @@ function safeFilename(value: string): string {
   return value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'guest-list';
 }
 
-async function guestUploadCsv(file: File, multiList: boolean): Promise<string> {
-  const sheets = await readImportSheets(file);
+function guestUploadCsv(sheets: ImportSheet[], multiList: boolean): string {
   const rows: Array<Record<string, string>> = [];
   for (const sheet of sheets) {
     for (const row of sheetObjects(sheet)) {

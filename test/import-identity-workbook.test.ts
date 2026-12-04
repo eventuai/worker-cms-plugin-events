@@ -48,7 +48,7 @@ function setup(initial = [guest(11, '001')]) {
   }));
   return { pages, writes };
 }
-function request(path: string, form: FormData | URLSearchParams) { return new Request(`https://events.test/__plugin/admin${path}?json=1`, { method: 'POST', headers: { 'x-plugin-secret': 'secret', 'x-cms-user': '{"pii_reveal":true}' }, body: form }); }
+function request(path: string, form: FormData | URLSearchParams, user = '1') { return new Request(`https://events.test/__plugin/admin${path}?json=1`, { method: 'POST', headers: { 'x-plugin-secret': 'secret', 'x-cms-user': JSON.stringify({ id: user, pii_reveal: true }) }, body: form }); }
 function workbook(sheets: Record<string, unknown[][]>, bookType: 'xlsx' | 'xls' = 'xlsx'): File {
   const wb = utils.book_new(); for (const [name, rows] of Object.entries(sheets)) utils.book_append_sheet(wb, utils.aoa_to_sheet(rows), name);
   return new File([write(wb, { type: 'array', bookType })], `test.${bookType}`);
@@ -178,4 +178,46 @@ it('preserves Excel display formatting for numeric source numbers', async () => 
   const file = new File([write(wb, { type: 'array', bookType: 'xlsx' })], 'formatted.xlsx');
   const sheets = await readImportSheets(file);
   expect(sheetObjects(sheets[0])[0].source_no).toBe('0001');
+});
+
+it.each(['/rsvp/8/import', '/events/7/import'])('uses Import / Export to review and stage %s', async path => {
+  const f = setup();
+  const sessions = new Map<string, string>();
+  const readWorkbook = vi.fn(async (name: string, data: ArrayBuffer) => ({
+    sheets: await readImportSheets(new File([data], name)),
+  }));
+  const importId = crypto.randomUUID();
+  const shared = {
+    ...env,
+    IMPORT_FILES: {
+      readWorkbook,
+      async stageSource(scope: object, csv: string) {
+        sessions.set(JSON.stringify(scope), csv);
+        return importId;
+      },
+      async readSource(scope: object, id: string) {
+        return id === importId ? sessions.get(JSON.stringify(scope)) ?? null : null;
+      },
+    },
+  };
+  const file = workbook({ VIP: [['ID', 'Color'], ['11', 'purple']] });
+  const preview = await worker.fetch(request(path, upload(file)), shared);
+  const { data } = await preview.json() as { data: { importId: string; csv?: string } };
+  expect(data).toMatchObject({ importId });
+  expect(data).not.toHaveProperty('csv');
+  expect(readWorkbook).toHaveBeenCalledOnce();
+  const confirm = (target: string, fields: Record<string, string>, user = '1') =>
+    worker.fetch(request(`${target}/confirm`, new URLSearchParams(fields), user), shared);
+  const wrongTarget = path.startsWith('/rsvp') ? '/events/7/import' : '/rsvp/8/import';
+  for (const denied of [
+    await confirm(path, { csv: 'id,color\n11,red' }),
+    await confirm(wrongTarget, { import_id: importId }),
+    await confirm(path, { import_id: importId }, '2'),
+  ]) {
+    expect(JSON.stringify(await denied.json())).toContain('review is missing or expired');
+  }
+  expect(f.writes).toHaveLength(0);
+  const applied = await confirm(path, { import_id: importId, csv: 'id,color\n11,red' });
+  expect(applied.status).toBe(302);
+  expect(f.writes).toEqual([{ method: 'PUT', body: { lect: { color_tag: 'purple' } } }]);
 });

@@ -17,7 +17,11 @@
   {% endif %}
 
   <form method="post" action="{{ confirmAction }}" id="import-continue-form" data-auto="{% if auto %}1{% else %}0{% endif %}" data-long-running-form>
-    <textarea name="csv" style="display:none">{{ csv }}</textarea>
+    {% if importId %}
+      <input type="hidden" name="import_id" value="{{ importId }}">
+    {% else %}
+      <textarea name="csv" style="display:none">{{ csv }}</textarea>
+    {% endif %}
     <input type="hidden" name="mode" value="{{ mode }}">
     <input type="hidden" name="assign_new_ids" value="{{ assignNewIds }}">
     <div class="flex min-w-0 flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center">

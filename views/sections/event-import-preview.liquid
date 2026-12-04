@@ -50,7 +50,11 @@
 {% endfor %}
 
 <form method="post" action="{{ confirmAction }}" class="bg-white rounded-xl shadow-sm border border-gray-200 p-6" data-long-running-form>
-  <textarea name="csv" style="display:none">{{ csv }}</textarea>
+  {% if importId %}
+    <input type="hidden" name="import_id" value="{{ importId }}">
+  {% else %}
+    <textarea name="csv" style="display:none">{{ csv }}</textarea>
+  {% endif %}
   <label class="block mb-4" style="max-width:30rem">
     <span class="block text-sm font-medium text-gray-700 mb-1">{{ "events.views.event_import_preview.how_should_these_be_imported" | t }}</span>
     <select name="mode" class="block w-full px-3 py-2 border border-gray-300 rounded-lg text-sm">

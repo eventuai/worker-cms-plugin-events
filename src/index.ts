@@ -1,6 +1,7 @@
 import { bulkDeleteGuestLists } from './bulk-guest-lists';
 import { QualityKeyMissingError } from './email-quality-records';
 import { ImportValidationError } from './import-upload';
+import { GuestImportSource, type GuestImportEnv } from './guest-import-source';
 import { latestGuestResponseDate } from './guest-response';
 // ============================================================
 // Worker CMS plugin — "events" suite.
@@ -89,7 +90,7 @@ import MANIFEST from './manifest.json';
 
 export { EdmQueueProgress } from './edm-queue';
 
-interface PluginEnv extends EdmEnv {
+interface PluginEnv extends EdmEnv, GuestImportEnv {
   PLUGIN_SECRET?: string;
   /** Base URL of the CMS Worker (for the Plugin API write-back API), e.g. https://cms.eventuai.com */
   CMS_URL?: string;
@@ -493,8 +494,9 @@ async function handleAdmin(request: Request, env: PluginEnv, url: URL, ctx?: Exe
     }
     if (eventId && sub === 'import') {
       if (!access.canImportExport || !access.canRevealPii) return forbidden();
-      if (segments[3] === 'confirm' && request.method === 'POST') return await confirmEventGuestImport(request, cms, env.VIEWS, eventId, jsonOnly);
-      if (request.method === 'POST') return await previewEventGuestImport(request, cms, env.VIEWS, eventId, jsonOnly);
+      const source = new GuestImportSource(env, request, `events/${eventId}`);
+      if (segments[3] === 'confirm' && request.method === 'POST') return await confirmEventGuestImport(request, cms, env.VIEWS, eventId, source, jsonOnly);
+      if (request.method === 'POST') return await previewEventGuestImport(request, cms, env.VIEWS, eventId, source, jsonOnly);
       return await eventGuestImport(cms, env.VIEWS, eventId, jsonOnly);
     }
     if (eventId && sub === 'reorder-guest-lists' && request.method === 'POST') {

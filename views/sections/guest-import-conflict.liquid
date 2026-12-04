@@ -10,7 +10,11 @@
   <p class="text-sm text-gray-600 mb-4">{{ "events.views.guest_import_conflict.you_can_continue_letting_the_cms_assign_new_ids_to_the_conflicting_rows_" | t }}</p>
 
   <form method="post" action="{{ confirmAction }}" data-long-running-form>
-    <textarea name="csv" style="display:none">{{ csv }}</textarea>
+    {% if importId %}
+      <input type="hidden" name="import_id" value="{{ importId }}">
+    {% else %}
+      <textarea name="csv" style="display:none">{{ csv }}</textarea>
+    {% endif %}
     <input type="hidden" name="mode" value="{{ mode }}">
     <input type="hidden" name="assign_new_ids" value="1">
     <div class="flex min-w-0 flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center">
