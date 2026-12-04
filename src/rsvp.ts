@@ -104,13 +104,13 @@ export async function guestsByMailList(cms: CmsClient, lists: CmsPage[], q = '')
 /** Guest value fields the import compares and can add/update on an existing guest. */
 const IMPORT_FIELDS = [
   'source_no', 'no', 'zh_hant_name', 'zh_hans_name', 'first_name', 'last_name', 'display_name', 'bio', 'email', 'phone', 'organization', 'job_title',
-  'plus_guests', 'status', 'prefer_language', 'cc', 'remarks', 'paired_qrcode',
+  'plus_guests', 'status', 'prefer_language', 'color_tag', 'cc', 'remarks', 'paired_qrcode',
 ] as const;
 
 const IMPORT_FIELD_LABELS: Record<string, string> = {
   source_no: 'Source No.', no: 'Guest number', zh_hant_name: 'Traditional Chinese name', zh_hans_name: 'Simplified Chinese name', first_name: 'First name', display_name: 'Display name', bio: 'Bio', last_name: 'Last name', email: 'Email', phone: 'Phone', organization: 'Organisation',
   job_title: 'Job title', plus_guests: 'Plus guests', status: 'Status',
-  prefer_language: 'Language', cc: 'CC', remarks: 'Remarks', paired_qrcode: 'Paired badge QR code', checked_in: 'Check-in',
+  prefer_language: 'Language', color_tag: 'Color tag', cc: 'CC', remarks: 'Remarks', paired_qrcode: 'Paired badge QR code',
 };
 
 interface GuestListContext {
@@ -2001,6 +2001,7 @@ interface EventImportPreview {
     newCount: number;
     updateCount: number;
     unchangedCount: number;
+    guests: ImportRow[];
   }>;
 }
 
@@ -2041,15 +2042,9 @@ async function eventImportPreview(cms: CmsClient, eventId: number, groups: Event
 
   for (const group of groups) {
     const list = listByName.get(eventImportListKey(group.listName));
-    let rows: ImportRow[];
-    if (list) {
-      const existingGuests = existingGuestsByList.get(String(list.id)) ?? [];
-      rows = classifyImport(group.guests, existingGuests, eventId, list.id).rows;
-    } else {
-      validateSourceNumbers(group.guests);
-      preview.newListCount += 1;
-      rows = group.guests.map((guest) => ({ name: guest.name, email: guest.values.email, state: 'new', changes: [] }));
-    }
+    const existingGuests = list ? existingGuestsByList.get(String(list.id)) ?? [] : [];
+    const { rows } = classifyImport(group.guests, existingGuests, eventId, list?.id ?? 0);
+    if (!list) preview.newListCount += 1;
 
     const newCount = rows.filter((row) => row.state === 'new').length;
     const updateCount = rows.filter((row) => row.state === 'update').length;
@@ -2065,6 +2060,7 @@ async function eventImportPreview(cms: CmsClient, eventId: number, groups: Event
       newCount,
       updateCount,
       unchangedCount,
+      guests: rows.filter((row) => row.state !== 'unchanged'),
     });
   }
 
@@ -2086,7 +2082,9 @@ async function guestImport(cms: CmsClient, views: Fetcher, listId: number, jsonO
 interface IncomingGuest {
   id: number | null; // preserved from csv `id` column when present
   name: string;
+  explicitName: string;
   values: Record<string, string>;
+  createDefaults?: ContactFields;
   custom: Record<string, string>; // rsvp-custom-* / rsvp_custom_* attrs stored flat in lect
   checkin?: Array<Record<string, string>>;
 }
@@ -2094,7 +2092,7 @@ interface IncomingGuest {
 /**
  * Parses an uploaded CSV into incoming guests (no writes). Header lookup is
  * case-insensitive and space/underscore-insensitive, with the same column
- * aliases the legacy export uses. Rows with no name are skipped.
+ * aliases the legacy export uses. An existing guest can be updated by ID.
  */
 function parseImportRows(text: string): IncomingGuest[] {
   const [headers = [], ...rows] = parseCsv(text);
@@ -2131,6 +2129,10 @@ function isCustomKey(key: string): boolean {
   return key.startsWith('rsvp-custom-') || key.startsWith('rsvp_custom_');
 }
 
+function importCustomLabel(key: string): string {
+  return key.replace(/^(rsvp-custom-|rsvp_custom_)/, '').replace(/[-_]/g, ' ');
+}
+
 /** Collects all rsvp-custom-* columns for one CSV row into a flat key→value map. */
 function customGuestAttrs(columns: Map<string, number>, row: string[]): Record<string, string> {
   const out: Record<string, string> = {};
@@ -2146,10 +2148,15 @@ function importGuestFromValue(value: (...names: string[]) => string): IncomingGu
   // Strip Excel ="..." formula prefix that Excel adds to text cells to prevent
   // them being interpreted as numbers. parseCsv leaves the leading = behind.
   const v = (...names: string[]) => stripExcelFormula(value(...names));
-  const name = v('name', 'full_name')
+  const explicitName = v('page_name', 'name', 'full_name');
+  const name = explicitName
     || [v('first_name', 'rsvp_custom_first_name'), v('last_name', 'rsvp_custom_last_name')].filter(Boolean).join(' ')
     || v('zh_hant_name', 'zh_hans_name');
-  if (!name && !v('contact_id', 'contact')) return null;
+  const rawId = parseImportId(value('id')); // parseImportId handles = prefix itself
+  if (!name && !rawId && !v('contact_id', 'contact')) return null;
+  const rawColor = v('color_tag', 'color');
+  const color = normalizeAssignableColor(rawColor);
+  if (color === null) throw new ImportValidationError(`Unknown color tag “${rawColor}”.`);
   // Raw values only — an absent/blank column must stay blank so it never counts
   // as a change against an existing guest. Defaults are applied on create.
   const values: Record<string, string> = {
@@ -2169,6 +2176,7 @@ function importGuestFromValue(value: (...names: string[]) => string): IncomingGu
     plus_guests: v('plus_guests'),
     status: normalizeStatus(v('status', 'rsvp_status')) ?? '',
     prefer_language: v('prefer_language', 'language'),
+    color_tag: color,
     cc: v('cc', 'cc_email'),
     remarks: v('remarks', 'notes'),
     paired_qrcode: v('paired_qrcode', 'paired_qr_code', 'badge_qrcode', 'badge_qr_code', 'rfid_badge_qrcode'),
@@ -2178,8 +2186,7 @@ function importGuestFromValue(value: (...names: string[]) => string): IncomingGu
     v('checkin_date', 'rsvp_custom_checkin_date'),
     v('checkin_message', 'rsvp_custom_checkin_message'),
   );
-  const rawId = parseImportId(value('id')); // parseImportId handles = prefix itself
-  return { id: rawId, name, values, custom: {}, checkin: checkin ?? undefined };
+  return { id: rawId, name, explicitName, values, custom: {}, checkin: checkin ?? undefined };
 }
 
 /** Fallback identity key after explicit Source No./number/ID/contact matching. */
@@ -2192,7 +2199,8 @@ export function guestMatchKey(name: string, email: string): string {
 }
 
 function incomingToCreateInput(guest: IncomingGuest, eventId: number | null, listId: number): CmsPageInput {
-  const fields = new Map(Object.entries(guest.values));
+  const fields = new Map(Object.entries(guest.createDefaults ?? {}));
+  for (const [key, value] of Object.entries(guest.values)) if (value) fields.set(key, value);
   if (!fields.get('plus_guests')) fields.set('plus_guests', '0');
   if (!fields.get('status')) fields.set('status', 'to be invited');
   const input = guestPageInput(guest.name, fields, eventId, listId);
@@ -2211,7 +2219,15 @@ interface ImportRow {
   name: string;
   email: string;
   state: 'new' | 'update' | 'unchanged';
-  changes: Array<{ label: string; from: string; to: string; add: boolean }>;
+  changes: Array<{ label: string; from: string; to: string; add: boolean; date?: boolean }>;
+}
+
+function importCheckinChanges(checkin: Array<Record<string, string>>): ImportRow['changes'] {
+  const { status, date, message } = checkin[0];
+  const changes: ImportRow['changes'] = [{ label: 'Check-in', from: '', to: status, add: true }];
+  if (date) changes.push({ label: 'Check-in date', from: '', to: date, add: true, date: true });
+  if (message) changes.push({ label: 'Check-in message', from: '', to: message, add: true });
+  return changes;
 }
 
 interface ImportPlan {
@@ -2242,12 +2258,11 @@ function diffGuest(guest: IncomingGuest, existing: CmsPage): { lect: Record<stri
     const prev = attr(existing.lect, key).trim().replace(/\s+/g, ' ');
     if (next === prev) continue;
     lect[key] = next;
-    const label = key.replace(/^(rsvp-custom-|rsvp_custom_)/, '').replace(/[-_]/g, ' ');
-    changes.push({ label, from: prev, to: next, add: prev === '' });
+    changes.push({ label: importCustomLabel(key), from: prev, to: next, add: prev === '' });
   }
   if (guest.checkin && checkins(existing.lect).length === 0) {
     lect.checkin = guest.checkin;
-    changes.push({ label: IMPORT_FIELD_LABELS.checked_in, from: '', to: 'checked in', add: true });
+    changes.push(...importCheckinChanges(guest.checkin));
   }
   return { lect, changes };
 }
@@ -2280,10 +2295,26 @@ function classifyImport(incoming: IncomingGuest[], existingGuests: CmsPage[], ev
     const explicit = explicitMatch(guest);
     if (explicit && used.has(explicit.id)) throw new ImportValidationError(`Guest ${explicit.id} is identified by multiple import rows.`);
     const source = incomingSourceNo(guest);
-    const candidates = explicit ? [explicit] : (existingByKey.get(guestMatchKey(guest.name, guest.values.email)) ?? []).filter(candidate => !used.has(candidate.id) && (!source || !storedSourceNo(candidate.lect) || source === storedSourceNo(candidate.lect)));
+    const email = guest.values.email || guest.createDefaults?.email || '';
+    const candidates = explicit ? [explicit] : (existingByKey.get(guestMatchKey(guest.name, email)) ?? []).filter(candidate => !used.has(candidate.id) && (!source || !storedSourceNo(candidate.lect) || source === storedSourceNo(candidate.lect)));
     if (!candidates || !candidates.length) {
-      create.push(incomingToCreateInput(guest, eventId, listId));
-      return { name: guest.name, email: guest.values.email, state: 'new', changes: [] };
+      if (!guest.name) throw new ImportValidationError(`Guest ID ${guest.id} was not found in this guest list.`);
+      const input = incomingToCreateInput(guest, eventId, listId);
+      create.push(input);
+      const changes: ImportRow['changes'] = [];
+      const add = (label: string, value: string) => {
+        if (value) changes.push({ label, from: '', to: value, add: true });
+      };
+      if (input.id) add('Guest ID', String(input.id));
+      add('Contact', guest.values.contact);
+      for (const field of IMPORT_FIELDS) {
+        if (field === 'email') continue; // Email has its own column.
+        const value = field === 'first_name' || field === 'last_name' ? localized(input.lect!, field) : attr(input.lect!, field);
+        add(IMPORT_FIELD_LABELS[field], value);
+      }
+      for (const [key, value] of Object.entries(guest.custom)) add(importCustomLabel(key), value);
+      if (guest.checkin) changes.push(...importCheckinChanges(guest.checkin));
+      return { name: guest.name, email, state: 'new', changes };
     }
 
     // Prefer an existing guest that needs no change; else update the first.
@@ -2293,18 +2324,18 @@ function classifyImport(incoming: IncomingGuest[], existingGuests: CmsPage[], ev
     const [match] = candidates.splice(index, 1);
     used.add(match.id);
     const { lect, changes } = diffGuest(guest, match);
-    const renamed = guest.name.trim() && guest.name.trim() !== match.name.trim();
+    const renamed = guest.explicitName && guest.explicitName.trim() !== match.name.trim();
     if (renamed) {
-      lect.name = { en: guest.name };
-      changes.push({ label: 'Name', from: match.name, to: guest.name, add: false });
+      lect.name = { en: guest.explicitName };
+      changes.push({ label: 'Page name', from: match.name, to: guest.explicitName, add: false });
     }
     if (guest.values.contact && !guestContactId(match)) {
       lect.contact_id = guest.values.contact;
       lect._pointers = { ...(match.lect._pointers as Record<string, unknown> ?? {}), contact: guest.values.contact };
       changes.push({ label: 'Contact', from: '', to: guest.values.contact, add: true });
     }
-    if (changes.length) update.push({ id: match.id, ...(renamed ? { name: guest.name } : {}), lect });
-    return { name: guest.name, email: guest.values.email, state: changes.length ? 'update' : 'unchanged', changes };
+    if (changes.length) update.push({ id: match.id, ...(renamed ? { name: guest.explicitName } : {}), lect });
+    return { name: match.name, email: attr(match.lect, 'email'), state: changes.length ? 'update' : 'unchanged', changes };
   });
 
   return { create, update, rows };
@@ -3990,11 +4021,11 @@ async function resolveImportContacts(cms: CmsClient, incoming: IncomingGuest[], 
     for (const contact of pages) if (contact.page_type === 'contact') contacts.set(String(contact.id), contact);
   }
   return incoming.map(guest => {
-    if (guest.name) return guest;
+    if (guest.name || !guest.values.contact) return guest;
     const contact = contacts.get(guest.values.contact);
     if (!contact) throw new ImportValidationError(`Contact ${guest.values.contact} was not found or is not readable.`);
     const fields = contactToGuestFields(contact);
-    return { ...guest, name: fields.name || contact.name, values: { ...fields, ...Object.fromEntries(Object.entries(guest.values).filter(([, value]) => value !== '')) } };
+    return { ...guest, name: fields.name || contact.name, createDefaults: fields };
   });
 }
 

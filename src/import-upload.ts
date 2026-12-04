@@ -52,7 +52,7 @@ export function legacyHeader(value: string): string {
 /** Workbook cover lines may precede the header. Prefer recognized identity columns. */
 export function sheetObjects(sheet: ImportSheet, normalize = legacyHeader): Array<Record<string, string>> {
   if (!sheet.rows.length) return [];
-  const score = (row: string[]) => row.filter(value => /^(name|first_name|last_name|contact_id|source_no|guest_list_name|email|id|slug|page_type|no)$/.test(legacyHeader(value))).length;
+  const score = (row: string[]) => row.filter(value => /^(name|page_name|full_name|first_name|last_name|contact_id|source_no|guest_list_name|email|id|slug|page_type|no)$/.test(legacyHeader(value))).length;
   const candidates = sheet.name ? sheet.rows.slice(0, 5) : sheet.rows.slice(0, 1);
   const best = candidates.reduce((found, row, i) => score(row) > score(candidates[found]) ? i : found, 0);
   const headers = sheet.rows[best].map(normalize);

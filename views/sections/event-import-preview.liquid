@@ -42,6 +42,13 @@
   </table>
 </div>
 
+{% for group in groups %}
+  {% if group.guests.size > 0 %}
+    <h2 class="text-lg font-semibold text-gray-900 mb-2">{{ group.listName }}</h2>
+    {% render "guest-import-rows", guests: group.guests %}
+  {% endif %}
+{% endfor %}
+
 <form method="post" action="{{ confirmAction }}" class="bg-white rounded-xl shadow-sm border border-gray-200 p-6" data-long-running-form>
   <textarea name="csv" style="display:none">{{ csv }}</textarea>
   <label class="block mb-4" style="max-width:30rem">

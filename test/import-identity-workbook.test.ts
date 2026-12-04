@@ -108,7 +108,7 @@ describe('multi-list workbooks', () => {
     const payload = await preview.json() as { data: { csv: string; groups: Array<{ listName: string; total: number }> } };
     const data = payload.data;
     expect(data, JSON.stringify(data)).toHaveProperty('groups');
-    expect(data.groups).toEqual(expect.arrayContaining([{ listName: 'Workbook VIP', listState: 'new', total: 1, newCount: 1, updateCount: 0, unchangedCount: 0 }, expect.objectContaining({ listName: 'Staff', total: 2 })]));
+    expect(data.groups).toEqual(expect.arrayContaining([expect.objectContaining({ listName: 'Workbook VIP', listState: 'new', total: 1, newCount: 1, updateCount: 0, unchangedCount: 0 }), expect.objectContaining({ listName: 'Staff', total: 2 })]));
     expect(f.writes).toHaveLength(0);
     expect((await worker.fetch(request('/events/7/import/confirm', new URLSearchParams({ csv: data.csv })), env)).status).toBe(302);
     const imported = f.pages.filter(p => p.page_type === 'guest');
@@ -122,6 +122,38 @@ describe('multi-list workbooks', () => {
     expect(() => sheetObjects({ name: 'Sheet', rows: [['Source No.', 'source_no'], ['A', 'B']] })).toThrow(/duplicate/);
     await expect(readImportSheets(new File(['name\n"unterminated'], 'test.csv'))).rejects.toThrow(/unclosed/);
   });
+});
+
+it.each(['/rsvp/8/import', '/events/7/import'])('previews and applies only the changed color on %s without replacing the page name', async path => {
+  const stored = guest(11, '001', 'Dr. Ada Lovelace');
+  Object.assign(stored.lect, { name: { en: stored.name }, first_name: { en: 'Ada' }, prefix: 'Dr.', display_name: 'Ada Lovelace', color_tag: 'blue' });
+  const f = setup([stored]);
+  const file = workbook({ VIP: [
+    ['ID', 'Source No.', 'Guest List Name', 'Prefix', 'First Name', 'Last Name', 'Color'],
+    ['11', '001', 'VIP', 'Dr.', 'Ada', '', 'Red'],
+  ] });
+  const preview = await worker.fetch(request(path, upload(file)), env);
+  const { data } = await preview.json() as { data: { csv: string; guests?: unknown[]; groups?: Array<{ guests: unknown[] }> } };
+  expect(data.guests ?? data.groups?.[0].guests).toEqual([{
+    name: 'Dr. Ada Lovelace', email: 'old@example.com', state: 'update',
+    changes: [{ label: 'Color tag', from: 'blue', to: 'red', add: false }],
+  }]);
+  expect(f.writes).toHaveLength(0);
+  expect((await worker.fetch(request(`${path}/confirm`, new URLSearchParams({ csv: data.csv })), env)).status).toBe(302);
+  expect(f.writes).toEqual([{ method: 'PUT', body: { lect: { color_tag: 'red' } } }]);
+  expect(f.pages.find(p => p.id === 11)).toMatchObject({ name: stored.name, lect: { name: { en: stored.name }, display_name: 'Ada Lovelace' } });
+});
+
+it('accepts ID-only color updates and rejects an ID absent from the target list', async () => {
+  const f = setup();
+  const file = (id: string) => workbook({ VIP: [['ID', 'Color tag'], [id, 'purple']] });
+  const unknown = await worker.fetch(request('/events/7/import', upload(file('99'))), env);
+  expect(JSON.stringify(await unknown.json())).toContain('Guest ID 99 was not found');
+  const preview = await worker.fetch(request('/events/7/import', upload(file('11'))), env);
+  const { data } = await preview.json() as { data: { csv: string } };
+  expect(f.writes).toHaveLength(0);
+  expect((await worker.fetch(request('/events/7/import/confirm', new URLSearchParams({ csv: data.csv })), env)).status).toBe(302);
+  expect(f.writes).toEqual([{ method: 'PUT', body: { lect: { color_tag: 'purple' } } }]);
 });
 
 it('retains alternate per-sheet name/email columns and Chinese-only guest identities', async () => {

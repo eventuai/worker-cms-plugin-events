@@ -3779,6 +3779,8 @@ describe('event tooling (reorder, import, all-guests, QR)', () => {
     expect(html).toContain('Staff');
     expect(html).toContain('General');
     expect(html).toContain('Will create');
+    expect(html).toContain('+ Organisation:</span> Analytical Engines');
+    expect(html).toContain('+ Organisation:</span> Compiler Co');
     expect(listCreates).toHaveLength(0);
     expect(guestCreates).toHaveLength(0);
 
