@@ -17,7 +17,7 @@
   <button class="inline-block px-4 py-2 rounded-lg text-sm font-semibold border border-transparent bg-indigo-600 text-white hover:bg-indigo-700 cursor-pointer" type="submit">{{ "events.views.guest_list_contacts.search" | t }}</button>
 </form>
 
-<form method="post" action="{{ addAction }}">
+<form method="post" action="{% if addAction != blank %}{{ addAction }}{% else %}{{ removeAction }}{% endif %}">
   <input type="hidden" name="q" value="{{ q }}">
   <div class="bg-white rounded-xl shadow-sm border border-gray-200 overflow-x-auto">
     <table class="w-full text-left text-sm">
@@ -47,7 +47,7 @@
   </div>
   {% if hasRows %}
   <div class="flex flex-wrap gap-2" style="margin-top:1rem">
-    <button class="inline-block px-4 py-2 rounded-lg text-sm font-semibold border border-transparent bg-indigo-600 text-white hover:bg-indigo-700 cursor-pointer" type="submit">{{ "events.views.guest_list_contacts.add_selected_to_list" | t }}</button>
+    {% if addAction != blank %}<button class="inline-block px-4 py-2 rounded-lg text-sm font-semibold border border-transparent bg-indigo-600 text-white hover:bg-indigo-700 cursor-pointer" type="submit">{{ "events.views.guest_list_contacts.add_selected_to_list" | t }}</button>{% endif %}
     <button class="inline-block px-4 py-2 rounded-lg text-sm font-semibold border border-transparent bg-red-600 text-white hover:bg-red-700 cursor-pointer" type="submit" formaction="{{ removeAction }}" data-confirm="{{ "events.views.guest_list_contacts.remove_the_selected_contacts_guests_from_this_list" | t }}">{{ "events.views.guest_list_contacts.remove_selected_from_list" | t }}</button>
   </div>
   {% endif %}

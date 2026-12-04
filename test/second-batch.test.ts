@@ -21,7 +21,7 @@ const views = { async fetch(input: RequestInfo | URL) {
 } } as Fetcher;
 const env = { CMS_URL: 'https://cms.test', PLUGIN_SECRET: 'secret', SIGN_KEY: 'public-key', PUBLIC_BASE_URL: 'https://rsvp.test', EMAIL_QUALITY_KEY: 'test-quality-key', VIEWS: views };
 function request(path: string, options: { post?: boolean; json?: boolean; user?: object } = {}) {
-  return new Request(`https://events.test${path}`, { method: options.post ? 'POST' : 'GET', headers: { 'x-plugin-secret': 'secret', ...(options.json ? { Accept: 'application/json' } : {}), ...(options.user ? { 'x-cms-user': JSON.stringify(options.user) } : {}) } });
+  return new Request(`https://events.test${path}`, { method: options.post ? 'POST' : 'GET', headers: { 'x-plugin-secret': 'secret', ...(options.json ? { Accept: 'application/json' } : {}), 'x-cms-user': JSON.stringify({ pii_reveal: true, ...options.user }) } });
 }
 function fixture() {
   const event = page(7, 'event', 'Launch');
@@ -172,7 +172,7 @@ describe('custom QR captions', () => {
   });
   it('exposes native CMS main and indexed companion label inputs', async () => {
     const f = fixture(); Object.assign(f.guest.lect, { qrcode_label: 'VIP', plus_guests: '1', plus_one_qrcode: [{ label: 'Plus' }] });
-    const response = await worker.fetch(new Request('https://events.test/__plugin/edit', { method: 'POST', headers: { 'x-plugin-secret': 'secret', 'content-type': 'application/json' }, body: JSON.stringify({ pageType: 'guest', mode: 'edit', action: '/admin/pages/9', language: 'mis', page: { ...f.guest, lect: JSON.stringify(f.guest.lect) } }) }), env);
+    const response = await worker.fetch(new Request('https://events.test/__plugin/edit', { method: 'POST', headers: { 'x-plugin-secret': 'secret', 'x-cms-user': '{"pii_reveal":true}', 'content-type': 'application/json' }, body: JSON.stringify({ pageType: 'guest', mode: 'edit', action: '/admin/pages/9', language: 'mis', page: { ...f.guest, lect: JSON.stringify(f.guest.lect) } }) }), env);
     const html = await renderView(views, '/templates/guest-form.json', await response.json() as Record<string, unknown>);
     expect(html).toContain('name="@qrcode_label"');
     expect(html).toContain('name=".plus_one_qrcode[0]@label" value="Plus"');

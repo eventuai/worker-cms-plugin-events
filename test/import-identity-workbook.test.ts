@@ -48,7 +48,7 @@ function setup(initial = [guest(11, '001')]) {
   }));
   return { pages, writes };
 }
-function request(path: string, form: FormData | URLSearchParams) { return new Request(`https://events.test/__plugin/admin${path}?json=1`, { method: 'POST', headers: { 'x-plugin-secret': 'secret' }, body: form }); }
+function request(path: string, form: FormData | URLSearchParams) { return new Request(`https://events.test/__plugin/admin${path}?json=1`, { method: 'POST', headers: { 'x-plugin-secret': 'secret', 'x-cms-user': '{"pii_reveal":true}' }, body: form }); }
 function workbook(sheets: Record<string, unknown[][]>, bookType: 'xlsx' | 'xls' = 'xlsx'): File {
   const wb = utils.book_new(); for (const [name, rows] of Object.entries(sheets)) utils.book_append_sheet(wb, utils.aoa_to_sheet(rows), name);
   return new File([write(wb, { type: 'array', bookType })], `test.${bookType}`);

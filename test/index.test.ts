@@ -94,11 +94,13 @@ function throwingViews(): Fetcher {
 }
 
 function request(path: string, init?: RequestInit): Request {
-  return new Request(`https://events.test${path}`, init);
+  const headers = new Headers(init?.headers);
+  if (!headers.has('x-cms-user')) headers.set('x-cms-user', '{"pii_reveal":true}');
+  return new Request(`https://events.test${path}`, { ...init, headers });
 }
 
 function cmsUser(role: string, permissions: string[] = []): string {
-  return JSON.stringify({ id: '42', email: `${role}@example.com`, name: role, role, permissions });
+  return JSON.stringify({ id: '42', email: `${role}@example.com`, name: role, role, permissions, pii_reveal: true });
 }
 
 function adhocList(id: number, eventId: number) {
@@ -4601,7 +4603,7 @@ describe('RSVP EDM sending (guest-list controls)', () => {
         method: 'POST',
         headers: {
           'x-plugin-secret': 'shared-secret',
-          'x-cms-user': JSON.stringify({ id: 42, email: 'a@b.c', name: 'Admin', role: 'admin' }),
+          'x-cms-user': JSON.stringify({ id: 42, email: 'a@b.c', name: 'Admin', role: 'admin', pii_reveal: true }),
         },
         body: mode === 'queue' ? new URLSearchParams({ list_id: '8', batch_id: batchId }) : undefined,
       },
@@ -4897,7 +4899,7 @@ describe('per-list import preview', () => {
       method: 'POST',
       headers: {
         'x-plugin-secret': 'shared-secret',
-        'x-cms-user': JSON.stringify({ id: 42, email: 'a@b.c', name: 'Admin', role: 'admin' }),
+        'x-cms-user': JSON.stringify({ id: 42, email: 'a@b.c', name: 'Admin', role: 'admin', pii_reveal: true }),
       },
       body: form,
     }), env({ CMS_URL: 'https://cms.test', PLUGIN_SECRET: 'shared-secret' }));
@@ -5442,6 +5444,7 @@ describe('add/remove guests from contacts', () => {
       if (url.pathname === '/__cms/pages' && (!init?.method || init.method === 'GET')) {
         const type = url.searchParams.get('page_type');
         if (type === 'contact') return Response.json({ pages: [CONTACT_ADA, CONTACT_ALAN], total: 2 });
+        if (type === 'mail_list') return Response.json({ pages: [LIST], total: 1 });
         if (type === 'guest') return Response.json({ pages: [GUEST_ADA], total: 1 });
         return Response.json({ pages: [], total: 0 });
       }
@@ -5465,6 +5468,35 @@ describe('add/remove guests from contacts', () => {
     vi.stubGlobal('fetch', fetcher);
     return { batches, deletes };
   }
+
+  it('withholds contact and guest emails and denies downloads without personal-data reveal', async () => {
+    const { batches } = contactsCms();
+    const headers = { 'x-plugin-secret': 'shared-secret', 'x-cms-user': '{"role":"editor","pii_reveal":false}' };
+    const options = env({ CMS_URL: 'https://cms.test', PLUGIN_SECRET: 'shared-secret' });
+
+    for (const route of ['/rsvp/8/contacts?json=1', '/rsvp/8?json=1', '/events/7/all-guests?json=1']) {
+      const response = await plugin.fetch(request('/__plugin/admin' + route, { headers }), options);
+      expect(response.status).toBe(200);
+      const body = await response.text();
+      expect(body).toContain('Ada Lovelace');
+      expect(body).not.toContain('ada@example.com');
+      expect(body).not.toContain('alan@example.com');
+    }
+    for (const route of ['/rsvp/8/export', '/events/7/export']) {
+      const response = await plugin.fetch(request('/__plugin/admin' + route, { headers }), options);
+      expect(response.status).toBe(403);
+    }
+    for (const route of ['/rsvp/8', '/events/7/all-guests']) {
+      const response = await plugin.fetch(request('/__plugin/admin' + route + '?json=1&q=ada%40example.com', { headers }), options);
+      const body = await response.json() as { data: { guests: unknown[] } };
+      expect(body.data.guests).toEqual([]);
+    }
+    const add = await plugin.fetch(request('/__plugin/admin/rsvp/8/contacts/add', {
+      method: 'POST', headers, body: new URLSearchParams({ contact_ids: '71' }),
+    }), options);
+    expect(add.status).toBe(403);
+    expect(batches).toHaveLength(0);
+  });
 
   it('browses contacts showing who is already on the list', async () => {
     contactsCms();

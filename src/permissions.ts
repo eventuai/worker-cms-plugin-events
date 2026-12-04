@@ -1,5 +1,6 @@
 export interface EventAdminAccess {
   canView: boolean;
+  canRevealPii: boolean;
   canEdit: boolean;
   canDelete: boolean;
   canImportExport: boolean;
@@ -7,7 +8,7 @@ export interface EventAdminAccess {
   canManageEmail: boolean;
 }
 
-const FULL_ACCESS: EventAdminAccess = {
+const FULL_ACCESS = {
   canView: true,
   canEdit: true,
   canDelete: true,
@@ -17,6 +18,7 @@ const FULL_ACCESS: EventAdminAccess = {
 };
 
 const NO_ACCESS: EventAdminAccess = {
+  canRevealPii: false,
   canView: false,
   canEdit: false,
   canDelete: false,
@@ -45,12 +47,13 @@ export function cmsUserId(request: Request): string | null {
 
 export function eventAdminAccessForRequest(request: Request): EventAdminAccess {
   const roles = cmsUserRoles(request);
+  const canRevealPii = allowsPiiReveal(request.headers.get('x-cms-user'));
   const permissions = cmsUserPermissions(request);
 
   // Direct secret-authenticated calls predate x-cms-user forwarding in tests and
   // local tooling. Treat those as trusted full-access calls.
-  if (!roles.length) return { ...FULL_ACCESS };
-  if (roles.includes('admin') || roles.includes('editor')) return { ...FULL_ACCESS };
+  if (!roles.length) return { ...FULL_ACCESS, canRevealPii };
+  if (roles.includes('admin') || roles.includes('editor')) return { ...FULL_ACCESS, canRevealPii };
 
   const canWrite = permissions.includes('events:write');
   const canView = canWrite
@@ -61,6 +64,7 @@ export function eventAdminAccessForRequest(request: Request): EventAdminAccess {
   if (!canView) return { ...NO_ACCESS };
 
   return {
+    canRevealPii,
     canView: true,
     canEdit: canWrite,
     canDelete: canWrite,
@@ -109,4 +113,13 @@ export function forbidden(): Response {
 /** Archived event trees are read-only until the event is restored. */
 export function archivedEventImmutable(): Response {
   return new Response('Archived events are read-only. Restore the event before making changes.', { status: 409 });
+}
+
+/** Only the host's explicit grant allows clear personal data in admin responses. */
+function allowsPiiReveal(header: string | null): boolean {
+  try {
+    return JSON.parse(header ?? 'null')?.pii_reveal === true;
+  } catch {
+    return false;
+  }
 }

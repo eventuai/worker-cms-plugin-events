@@ -51,7 +51,7 @@ function env(): PluginEnv {
 function request(path: string, init?: RequestInit): Request {
   const headers = new Headers(init?.headers);
   headers.set('x-plugin-secret', 'shared-secret');
-  headers.set('x-cms-user', JSON.stringify({ id: '42', email: 'admin@example.com', name: 'admin', role: 'admin', permissions: [] }));
+  headers.set('x-cms-user', JSON.stringify({ id: '42', email: 'admin@example.com', name: 'admin', role: 'admin', permissions: [], pii_reveal: true }));
   return new Request(`https://events.test${path}`, { ...init, headers });
 }
 

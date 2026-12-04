@@ -262,7 +262,8 @@ export async function handleRsvpAdmin(
 ): Promise<Response> {
   const canEdit = access?.canEdit ?? true;
   const canDelete = access?.canDelete ?? true;
-  const canImportExport = access?.canImportExport ?? true;
+  const canRevealPii = access?.canRevealPii ?? false;
+  const canImportExport = (access?.canImportExport ?? true) && canRevealPii;
   const canCheckIn = access?.canCheckIn ?? true;
   const canManageEmail = access?.canManageEmail ?? true;
   if (!segments.length) return rsvpIndex(cms, views, url, jsonOnly, access);
@@ -316,21 +317,24 @@ export async function handleRsvpAdmin(
     return autoSendEdm(request, cms, views, env, listId);
   }
   if (segments[1] === 'update-from-contacts' && request.method === 'POST') {
-    if (!canEdit) return forbidden();
+    if (!canEdit || !canRevealPii) return forbidden();
     return updateAllGuestsFromContacts(cms, listId);
   }
   if (segments[1] === 'contacts') {
     if (!canEdit) return forbidden();
-    if (segments[2] === 'add' && request.method === 'POST') return addContactsToList(request, cms, listId);
+    if (segments[2] === 'add' && request.method === 'POST') {
+      if (!canRevealPii) return forbidden();
+      return addContactsToList(request, cms, listId);
+    }
     if (segments[2] === 'remove' && request.method === 'POST') return removeContactsFromList(request, cms, listId);
-    return listContactsBrowser(cms, views, listId, url, jsonOnly);
+    return listContactsBrowser(cms, views, listId, url, jsonOnly, canRevealPii);
   }
   if (segments[1] === 'export') {
     if (!canImportExport) return forbidden();
     return exportGuests(cms, listId);
   }
   if (segments[1] === 'dedupe') {
-    if (!canDelete) return forbidden();
+    if (!canDelete || !canRevealPii) return forbidden();
     if (request.method === 'POST') return applyGuestDedupe(cms, listId);
     return previewGuestDedupe(cms, views, listId, jsonOnly);
   }
@@ -379,19 +383,19 @@ export async function handleRsvpAdmin(
       return moveGuest(request, cms, listId, guestId);
     }
     if (segments[3] === 'update-from-contact' && request.method === 'POST') {
-      if (!canEdit) return forbidden();
+      if (!canEdit || !canRevealPii) return forbidden();
       return updateGuestFromContact(cms, listId, guestId);
     }
     if (segments[3] === 'rsvp-link' && request.method === 'POST') {
-      if (!canManageEmail) return forbidden();
+      if (!canManageEmail || !canRevealPii) return forbidden();
       return copyGuestRsvpLink(request, cms, views, env, listId, guestId);
     }
     if (segments[3] === 'send' && request.method === 'POST') {
-      if (!canManageEmail) return forbidden();
+      if (!canManageEmail || !canRevealPii) return forbidden();
       return sendGuestEdm(request, cms, views, env, listId, guestId);
     }
     if (segments[3] === 'preview' && (request.method === 'GET' || request.method === 'POST')) {
-      if (!canManageEmail) return forbidden();
+      if (!canManageEmail || !canRevealPii) return forbidden();
       return previewGuestEdm(cms, views, env, listId, guestId, request.method === 'POST', pageId(url.searchParams.get('edm')));
     }
     if (segments[3] === 'qrcode') {
@@ -616,7 +620,8 @@ async function createGuestList(request: Request, cms: CmsClient): Promise<Respon
 async function guestList(cms: CmsClient, env: QualityKeyEnv, views: Fetcher, listId: number, url: URL, jsonOnly = false, access?: EventAdminAccess): Promise<Response> {
   const canEdit = access?.canEdit ?? true;
   const canDelete = access?.canDelete ?? true;
-  const canImportExport = access?.canImportExport ?? true;
+  const canRevealPii = access?.canRevealPii ?? false;
+  const canImportExport = (access?.canImportExport ?? true) && canRevealPii;
   const canManageEmail = access?.canManageEmail ?? true;
   const context = await guestListContext(cms, listId, true);
   if (!context) return new Response('not found', { status: 404 });
@@ -626,8 +631,9 @@ async function guestList(cms: CmsClient, env: QualityKeyEnv, views: Fetcher, lis
   const q = url.searchParams.get('q')?.trim() ?? '';
   const selectedStatus = normalizeStatus(url.searchParams.get('status'));
   const selectedColor = normalizeColor(url.searchParams.get('color'));
-  const pages = await cms.listAll('guest', { pointer: { key: 'mail_list', value: listId }, q });
-  const filteredGuests = filterGuests(pages, '', selectedStatus ?? undefined, selectedColor);
+  const pages = await cms.listAll('guest', { pointer: { key: 'mail_list', value: listId }, q: canRevealPii ? q : undefined });
+  const visibleGuests = !canRevealPii && q ? pages.filter(guest => matchesGuestName(guest, q)) : pages;
+  const filteredGuests = filterGuests(visibleGuests, '', selectedStatus ?? undefined, selectedColor);
   const noFilter = !q && !selectedStatus && !selectedColor;
   const guests = noFilter ? sortByWeight(filteredGuests) : filteredGuests;
 
@@ -645,7 +651,7 @@ async function guestList(cms: CmsClient, env: QualityKeyEnv, views: Fetcher, lis
   const selectedCustomFieldParam = url.searchParams.get('cf')?.trim() ?? '';
   const selectedCustomField = customFields.find((field) => field.key === selectedCustomFieldParam || field.legacyKey === selectedCustomFieldParam) ?? null;
 
-  const qualityRecords = await readEmailQuality(cms, env, guests.map(guest => attr(guest.lect, 'email')));
+  const qualityRecords = canRevealPii ? await readEmailQuality(cms, env, guests.map(guest => attr(guest.lect, 'email'))) : new Map<string, CmsPage>();
   return adminView(views, `${context.list.name} — RSVP`, 'guest-list', {
     eventName: context.event?.name ?? 'Event',
     eventHref: context.event ? `${ADMIN_BASE}/events/${context.event.id}` : `${ADMIN_BASE}/rsvp`,
@@ -661,12 +667,12 @@ async function guestList(cms: CmsClient, env: QualityKeyEnv, views: Fetcher, lis
     editHref: canEdit && mutable ? `/admin/pages/${listId}/edit?return_to=${encodeURIComponent(`${ADMIN_BASE}/rsvp/${listId}`)}` : '',
     importHref: canImportExport && mutable ? `${ADMIN_BASE}/rsvp/${listId}/import` : '',
     exportHref: canImportExport ? `${ADMIN_BASE}/rsvp/${listId}/export` : '',
-    dedupeHref: canDelete && mutable ? `${ADMIN_BASE}/rsvp/${listId}/dedupe` : '',
+    dedupeHref: canDelete && mutable && canRevealPii ? `${ADMIN_BASE}/rsvp/${listId}/dedupe` : '',
     contactsHref: canEdit && mutable ? `${ADMIN_BASE}/rsvp/${listId}/contacts` : '',
     isPublished: context.list.isPublished === true,
     publishAction: canEdit && mutable ? `/admin/pages/${listId}/publish` : '',
     unpublishAction: canEdit && mutable ? `/admin/pages/${listId}/unpublish` : '',
-    updateFromContactsAction: canEdit && mutable ? `${ADMIN_BASE}/rsvp/${listId}/update-from-contacts` : '',
+    updateFromContactsAction: canEdit && mutable && canRevealPii ? `${ADMIN_BASE}/rsvp/${listId}/update-from-contacts` : '',
     deleteAction: canDelete && mutable && !isAdhocList(context.list) ? `${ADMIN_BASE}/rsvp/${listId}/delete` : '',
     flash: url.searchParams.get('flash') ?? '',
     // EDM controls.
@@ -1316,7 +1322,8 @@ async function listContactsBrowser(
   views: Fetcher,
   listId: number,
   url: URL,
-  jsonOnly = false,
+  jsonOnly: boolean,
+  canRevealPii: boolean,
 ): Promise<Response> {
   const context = await guestListContext(cms, listId);
   if (!context) return new Response('not found', { status: 404 });
@@ -1333,16 +1340,16 @@ async function listContactsBrowser(
     q,
     flash: url.searchParams.get('flash') ?? '',
     searchAction: `${ADMIN_BASE}/rsvp/${listId}/contacts`,
-    addAction: `${ADMIN_BASE}/rsvp/${listId}/contacts/add`,
+    addAction: canRevealPii ? `${ADMIN_BASE}/rsvp/${listId}/contacts/add` : '',
     removeAction: `${ADMIN_BASE}/rsvp/${listId}/contacts/remove`,
     rows: contacts.map((contact) => {
       const fields = contactToGuestFields(contact);
       const inList = membership.contactIds.has(String(contact.id))
-        || (fields.email !== '' && membership.emails.has(fields.email.toLowerCase()));
+        || (canRevealPii && fields.email !== '' && membership.emails.has(fields.email.toLowerCase()));
       return {
         id: contact.id,
         name: fields.name || contact.name,
-        email: fields.email,
+        email: canRevealPii ? fields.email : '',
         organization: fields.organization,
         title: fields.job_title,
         inList,
@@ -1711,7 +1718,8 @@ export async function eventSessions(cms: CmsClient, views: Fetcher, eventId: num
  * filter — the cross-list roll-call the legacy `all_guests` screen provided.
  */
 export async function flatAllGuests(cms: CmsClient, views: Fetcher, eventId: number, url: URL, jsonOnly = false, access?: EventAdminAccess): Promise<Response> {
-  const canImportExport = access?.canImportExport ?? true;
+  const canRevealPii = access?.canRevealPii ?? false;
+  const canImportExport = (access?.canImportExport ?? true) && canRevealPii;
   const event = await cms.get(eventId);
   if (event.page_type !== 'event') return new Response('not found', { status: 404 });
   const archived = eventIsArchived(event);
@@ -1731,11 +1739,12 @@ export async function flatAllGuests(cms: CmsClient, views: Fetcher, eventId: num
 
   const rows: Array<Record<string, unknown>> = [];
   let totalCount = 0;
-  const groupedGuests = await guestsByMailList(cms, ordered, q);
+  const groupedGuests = await guestsByMailList(cms, ordered, canRevealPii ? q : '');
   for (const list of ordered) {
     const guests = groupedGuests.get(String(list.id)) ?? [];
     totalCount += guests.length;
     for (const guest of guests) {
+      if (!canRevealPii && q && !matchesGuestName(guest, q)) continue;
       if (!guestMatchesFilters(guest, '', selectedStatus ?? undefined, selectedColor)) continue;
       rows.push(allGuestsRow(guest, list, selectedCustomField, returnTo, q, access, archived));
     }
@@ -2880,9 +2889,17 @@ function guestRow(guest: CmsPage, listId: number, edmId: number | null, customFi
   const canCheckIn = (access?.canCheckIn ?? true) && !readOnly;
   const canManageEmail = (access?.canManageEmail ?? true) && !readOnly;
   const values = guestValues(guest);
+  const canRevealPii = access?.canRevealPii ?? false;
+  const qualityEmailAddress = values.email;
+  if (!canRevealPii) {
+    values.email = '';
+    values.phone = '';
+    values.cc = '';
+    values.wechat = '';
+  }
   const attendance = guestAttendance(guest.lect);
   const plusGuests = plusGuestDetails(guest.lect);
-  const quality = qualityDelivery(qualityRecord, emailQuality(values.email));
+  const quality = qualityDelivery(qualityRecord, emailQuality(qualityEmailAddress));
   const searchTextParts = [String(guest.id), values.name, values.last_name, values.email, values.phone];
   if (values.paired_qrcode) searchTextParts.push(values.paired_qrcode);
   searchTextParts.push(searchQuery);
@@ -2901,7 +2918,7 @@ function guestRow(guest: CmsPage, listId: number, edmId: number | null, customFi
     statusClass: statusClass(values.status),
     statusColor: statusColor(values.status),
     searchText: searchTextVariants(searchTextParts),
-    customFieldValue: customField ? guestCustomFieldValue(guest, customField) : '',
+    customFieldValue: canRevealPii && customField ? guestCustomFieldValue(guest, customField) : '',
     checkinAction: canCheckIn ? `${ADMIN_BASE}/rsvp/${listId}/guests/${guest.id}/checkin` : '',
     checkedIn: attendance.mainCheckedIn,
     attendanceLabel: attendance.totalCheckedIn > 0
@@ -2915,9 +2932,9 @@ function guestRow(guest: CmsPage, listId: number, edmId: number | null, customFi
     isRisky: quality === 'risky',
     notSend: truthyAttr(guest.lect, 'not_send'),
     sent: edmId ? guestWasSentEdm(guest, edmId) : false,
-    sendAction: canManageEmail ? `${ADMIN_BASE}/rsvp/${listId}/guests/${guest.id}/send` : '',
-    rsvpLinkAction: canManageEmail && edmId ? `${ADMIN_BASE}/rsvp/${listId}/guests/${guest.id}/rsvp-link` : '',
-    previewAction: canManageEmail ? `${ADMIN_BASE}/rsvp/${listId}/guests/${guest.id}/preview` : '',
+    sendAction: canManageEmail && canRevealPii ? `${ADMIN_BASE}/rsvp/${listId}/guests/${guest.id}/send` : '',
+    rsvpLinkAction: canManageEmail && canRevealPii && edmId ? `${ADMIN_BASE}/rsvp/${listId}/guests/${guest.id}/rsvp-link` : '',
+    previewAction: canManageEmail && canRevealPii ? `${ADMIN_BASE}/rsvp/${listId}/guests/${guest.id}/preview` : '',
   };
 }
 
@@ -3150,6 +3167,12 @@ function guestMatchesFilters(guest: CmsPage, q: string, status?: GuestStatus, co
   if (color && !guestMatchesColor(guest, color)) return false;
   if (q && !guestMatchesSearch(guest, q)) return false;
   return true;
+}
+
+function matchesGuestName(guest: CmsPage, query: string): boolean {
+  const values = guestValues(guest);
+  const searchText = searchTextVariants([String(guest.id), values.name, values.display_name, values.first_name, values.last_name]);
+  return chineseSearchVariants(query).some(term => searchText.toLowerCase().includes(term.toLowerCase()));
 }
 
 function guestMatchesSearch(guest: CmsPage, q: string): boolean {

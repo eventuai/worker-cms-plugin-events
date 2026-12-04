@@ -18,7 +18,7 @@ const views = { async fetch(input: RequestInfo | URL) {
 } } as Fetcher;
 const cms = () => new CmsClient({ CMS_URL: 'https://cms.test', PLUGIN_SECRET: 'secret' });
 const env = { CMS_URL: 'https://cms.test', PLUGIN_SECRET: 'secret', VIEWS: views };
-const req = (path: string, body?: URLSearchParams) => new Request(`https://events.test/__plugin/admin${path}`, { method: body ? 'POST' : 'GET', headers: { 'x-plugin-secret': 'secret' }, body });
+const req = (path: string, body?: URLSearchParams) => new Request(`https://events.test/__plugin/admin${path}`, { method: body ? 'POST' : 'GET', headers: { 'x-plugin-secret': 'secret', 'x-cms-user': '{"pii_reveal":true}' }, body });
 afterEach(() => vi.unstubAllGlobals());
 
 describe('guest profiles and export names', () => {

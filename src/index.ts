@@ -186,22 +186,26 @@ export default {
       }
       const edmResponse = await handleEdmEditView(request.clone(), cms, env.VIEWS, env);
       if (edmResponse.status !== 404) return edmResponse;
-      const guestResponse = await handleGuestEditView(request.clone(), cms, env.VIEWS, async (guestId) => {
-        try {
-          // A guest may have submitted a public RSVP immediately before this
-          // editor request. Pull and apply it, then replace the CMS-provided
-          // pre-plugin snapshot with the current guest row.
-          await refreshSubmissions(cms);
-          const current = await cms.get(guestId);
-          return current.page_type === 'guest' ? current : undefined;
-        } catch (error) {
-          // Keep the editor available when the public submission source is
-          // temporarily unavailable; the next load can refresh it again.
-          console.error('[events-suite] guest editor submission refresh failed', error);
-          return undefined;
-        }
-      });
-      if (guestResponse.status !== 404) return guestResponse;
+      // The native editor applies CMS field masking. The guest editor reloads
+      // private RSVP answers through the plugin API, so it needs a reveal grant.
+      if (access.canRevealPii) {
+        const guestResponse = await handleGuestEditView(request.clone(), cms, env.VIEWS, async (guestId) => {
+          try {
+            // A guest may have submitted a public RSVP immediately before this
+            // editor request. Pull and apply it, then replace the CMS-provided
+            // pre-plugin snapshot with the current guest row.
+            await refreshSubmissions(cms);
+            const current = await cms.get(guestId);
+            return current.page_type === 'guest' ? current : undefined;
+          } catch (error) {
+            // Keep the editor available when the public submission source is
+            // temporarily unavailable; the next load can refresh it again.
+            console.error('[events-suite] guest editor submission refresh failed', error);
+            return undefined;
+          }
+        });
+        if (guestResponse.status !== 404) return guestResponse;
+      }
       return handleEventEditView(request, cms);
     }
 
@@ -484,11 +488,11 @@ async function handleAdmin(request: Request, env: PluginEnv, url: URL, ctx?: Exe
       return await handleLabelsAdmin(request, cms, env.VIEWS, eventId, segments.slice(3), url, jsonOnly);
     }
     if (eventId && sub === 'export') {
-      if (!access.canImportExport) return forbidden();
+      if (!access.canImportExport || !access.canRevealPii) return forbidden();
       return await exportEventGuests(cms, eventId);
     }
     if (eventId && sub === 'import') {
-      if (!access.canImportExport) return forbidden();
+      if (!access.canImportExport || !access.canRevealPii) return forbidden();
       if (segments[3] === 'confirm' && request.method === 'POST') return await confirmEventGuestImport(request, cms, env.VIEWS, eventId, jsonOnly);
       if (request.method === 'POST') return await previewEventGuestImport(request, cms, env.VIEWS, eventId, jsonOnly);
       return await eventGuestImport(cms, env.VIEWS, eventId, jsonOnly);
@@ -503,12 +507,14 @@ async function handleAdmin(request: Request, env: PluginEnv, url: URL, ctx?: Exe
     }
     if (eventId && sub === 'archive') {
       if (!access.canEdit) return forbidden();
-      if (segments[3] === 'continue' && request.method === 'POST') return await continueEventArchive(cms, env.VIEWS, eventId, jsonOnly);
       if (segments[3] === 'stop' && request.method === 'POST') return await stopEventArchive(cms, eventId);
+      if (!access.canRevealPii) return forbidden();
+      if (segments[3] === 'continue' && request.method === 'POST') return await continueEventArchive(cms, env.VIEWS, eventId, jsonOnly);
       if (request.method === 'POST') return await archiveEvent(request, cms, env.VIEWS, eventId, jsonOnly);
       return await archiveReview(cms, env.VIEWS, eventId, jsonOnly);
     }
     if (eventId && sub === 'registrations') {
+      if (!access.canRevealPii) return forbidden();
       if (request.method === 'POST') {
         if (!access.canEdit) return forbidden();
         if (segments[3] === 'pull') return await pullSubmissions(cms, eventId);
@@ -943,7 +949,8 @@ const RESPONSES_PER_PAGE = 25;
 async function eventDashboard(cms: CmsClient, views: Fetcher, eventId: number, url: URL, jsonOnly = false, access?: EventAdminAccess): Promise<Response> {
   const canEdit = access?.canEdit ?? true;
   const canDelete = access?.canDelete ?? true;
-  const canImportExport = access?.canImportExport ?? true;
+  const canRevealPii = access?.canRevealPii ?? false;
+  const canImportExport = (access?.canImportExport ?? true) && canRevealPii;
   const canCheckIn = access?.canCheckIn ?? true;
   const canManageEmail = access?.canManageEmail ?? true;
   const event = await cms.get(eventId);
@@ -978,7 +985,7 @@ async function eventDashboard(cms: CmsClient, views: Fetcher, eventId: number, u
     list.guest_summary = computeGuestListSummary(guests);
     return {
       guests,
-      responses: guests.filter(hasResponded).map((guest) => responseRow(list, guest, !archived)),
+      responses: guests.filter(hasResponded).map((guest) => responseRow(list, guest, !archived, canRevealPii)),
     };
   });
   // Most recent response first, mirroring the legacy event "Guest Responses" feed.
@@ -1024,8 +1031,8 @@ async function eventDashboard(cms: CmsClient, views: Fetcher, eventId: number, u
     ],
     editHref: canEdit && mutable ? editHrefReturningTo(eventId, `${ADMIN_BASE}/events/${eventId}`) : '',
     duplicateHref: canEdit && !deleting ? `${ADMIN_BASE}/events/${eventId}/duplicate` : '',
-    registrationsHref: archived ? '' : `${ADMIN_BASE}/events/${eventId}/registrations`,
-    archiveHref: canEdit && !deleting ? `${ADMIN_BASE}/events/${eventId}/archive` : '',
+    registrationsHref: archived || !canRevealPii ? '' : `${ADMIN_BASE}/events/${eventId}/registrations`,
+    archiveHref: canEdit && canRevealPii && !deleting ? `${ADMIN_BASE}/events/${eventId}/archive` : '',
     // Deletion is the intentional exception to archived immutability: an
     // archived event can still be moved to trash by an authorized user.
     deleteHref: canDelete && !deleting ? `${ADMIN_BASE}/events/${eventId}/delete` : '',
@@ -1112,7 +1119,7 @@ interface ResponseRow {
   href: string;
 }
 
-function responseRow(list: CmsPage, guest: CmsPage, editable = true): ResponseRow {
+function responseRow(list: CmsPage, guest: CmsPage, editable: boolean, canRevealPii: boolean): ResponseRow {
   const date = latestGuestResponseDate(guest);
   const clean = date.replace('T', ' ').replace('Z', '');
   const rawStatus = attr(guest.lect, 'status').trim().toLowerCase();
@@ -1122,7 +1129,7 @@ function responseRow(list: CmsPage, guest: CmsPage, editable = true): ResponseRo
     dateLabel: clean.slice(0, 10),
     timeLabel: clean.slice(11, 16),
     name: guest.name || localized(guest.lect, 'name'),
-    contact: attr(guest.lect, 'email') || attr(guest.lect, 'phone'),
+    contact: canRevealPii ? attr(guest.lect, 'email') || attr(guest.lect, 'phone') : '',
     status,
     statusKey: `events.views.event_dashboard.status_${status}`,
     checkedIn: checkins(guest.lect).length > 0,
