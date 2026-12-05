@@ -9,6 +9,11 @@
 //
 // Bindings and vars come from wrangler.selfhost.toml, secrets from .dev.vars,
 // and HOST / PORT (default 127.0.0.1:8790) / CRON_PORT (default 8791) from .env.
+// With CMS_ORIGIN (the CMS's public https origin) and CMS_LOCAL_ADDRESS (where
+// that CMS listens on this machine, e.g. 127.0.0.1:8787) in .env, the plugin's
+// calls to that origin go straight to the local port instead of out through
+// DNS, nginx or Cloudflare. The CMS must rewrite requests to its canonical
+// origin, as its server.mjs and server-workerd.mjs do for a public origin.
 // State (TENANTS KV, Durable Objects) lives in .wrangler/state/v3. The config
 // embeds secrets and absolute paths: regenerate it after changing any of them.
 import { execFileSync, spawn } from "node:child_process";
@@ -34,6 +39,17 @@ const port = Number(process.env.PORT ?? 8790);
 const cronPort = Number(process.env.CRON_PORT ?? 8791);
 if (![port, cronPort].every((n) => Number.isInteger(n) && n > 0 && n < 65536) || port === cronPort) {
   throw new Error("PORT and CRON_PORT must be different ports between 1 and 65535.");
+}
+const cmsOrigin = (process.env.CMS_ORIGIN ?? "").trim().replace(/\/+$/, "");
+const cmsLocalAddress = (process.env.CMS_LOCAL_ADDRESS ?? "").trim();
+if (Boolean(cmsOrigin) !== Boolean(cmsLocalAddress)) {
+  throw new Error("Set both CMS_ORIGIN and CMS_LOCAL_ADDRESS, or neither.");
+}
+if (cmsOrigin && (!/^https:\/\/[^/]+$/.test(cmsOrigin) || new URL(cmsOrigin).origin !== cmsOrigin)) {
+  throw new Error(`CMS_ORIGIN must be an https origin such as https://cms.example.com, not ${cmsOrigin}.`);
+}
+if (cmsLocalAddress && !/^[\w.-]+:\d{1,5}$/.test(cmsLocalAddress)) {
+  throw new Error(`CMS_LOCAL_ADDRESS must be host:port such as 127.0.0.1:8787, not ${cmsLocalAddress}.`);
 }
 const configPath = resolve("config.capnp");
 if (args.has("--build")) {
@@ -132,6 +148,20 @@ function visit(name) {
   }
   references(service.worker);
 }
+// Calls to the CMS origin go to its local port; everything else goes to the
+// public internet. The external service speaks plain HTTP on loopback, and
+// CF-Connecting-IP marks the hop as local in the CMS's audit records.
+if (cmsOrigin) {
+  services.set("events:cms", { name: "events:cms", external: { address: cmsLocalAddress, http: {} } });
+  services.set("events:outbound", { name: "events:outbound", worker: worker(`
+export default { fetch(request, env) {
+  if (new URL(request.url).origin !== ${JSON.stringify(cmsOrigin)}) return env.INTERNET.fetch(request);
+  request = new Request(request);
+  request.headers.set("CF-Connecting-IP", "127.0.0.1");
+  return env.CMS.fetch(request);
+} };`, [{ name: "CMS", service: { name: "events:cms" } }, { name: "INTERNET", service: { name: "internet" } }]) });
+  services.get(plugin).worker.globalOutbound = { name: "events:outbound" };
+}
 visit(plugin); visit("events:cron");
 // Outbound traffic reaches public addresses only (workerd's default, spelled
 // out): the CMS must be reached by a hostname that resolves to a public IP.
@@ -164,6 +194,7 @@ try {
 }
 console.log(`Generated ${configPath}. Run: scripts/workerd.sh (or node_modules/.bin/workerd serve --experimental config.capnp)`);
 console.log(`Serving on ${host}:${port}; cron socket POST http://127.0.0.1:${cronPort}/`);
+if (cmsOrigin) console.log(`Calls to ${cmsOrigin} go to ${cmsLocalAddress}.`);
 if (args.has("--serve")) {
   const require = createRequire(import.meta.url);
   const workerd = require("workerd");

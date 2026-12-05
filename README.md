@@ -121,7 +121,20 @@ KV, Durable Objects) lives in `.wrangler/state/v3`; back it up.
 
 3. **Point the CMS at it.** Admin → Plugins → events → Edit, set the URL to the
    new https origin.
-4. **Keep it running**, for example with systemd:
+4. **Call the CMS directly.** Put the CMS's public origin and its local
+   listening address in `.env`, then regenerate:
+
+   ```bash
+   CMS_ORIGIN=https://cms.example.com
+   CMS_LOCAL_ADDRESS=127.0.0.1:8787
+   ```
+
+   The plugin's calls to that origin then go straight to the local port
+   instead of out through DNS, nginx or Cloudflare. They carry
+   `CF-Connecting-IP: 127.0.0.1`. The CMS must rewrite requests to its
+   canonical origin, as its `server.mjs` and `server-workerd.mjs` do when
+   `CANONICAL_ORIGIN` is public.
+5. **Keep it running**, for example with systemd:
 
    ```ini
    [Service]
@@ -139,9 +152,9 @@ Differences from Cloudflare:
 - **Email goes through AWS SES** (no `send_email` binding off Cloudflare).
   Scheduled blasts need `[triggers] crons` in the self-host config plus
   `CRON_SECONDS=60`; a queue, if enabled, is held in memory.
-- **Outbound fetches reach public addresses only.** The CMS hostname must
-  resolve to a public IP that the server can reach itself (check with
-  `curl -I https://cms.example.com` from the server).
+- **Outbound fetches reach public addresses only**, apart from the
+  `CMS_LOCAL_ADDRESS` route. Without that route, the CMS hostname must resolve
+  to a public IP that the server can reach itself.
 - Cloudflare's subrequest cap does not apply; import passes stay bounded anyway.
 
 ## Email delivery setup
