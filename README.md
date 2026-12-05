@@ -84,6 +84,66 @@ No `wrangler.toml` change or CMS redeploy is needed. The manifest is
 `/__plugin/tenants/enroll` and stores the per-CMS record in `TENANTS` KV.
 `CMS_URL` + `PLUGIN_SECRET` remain a single-tenant fallback for local installs.
 
+## Self-host next to the CMS (workerd)
+
+For a self-hosted CMS, running the plugin on the same server removes the
+internet round trip on every `/__cms/*` call. `server-workerd.mjs` writes a
+standalone `config.capnp` from [`wrangler.selfhost.toml`](wrangler.selfhost.toml)
+(Node and Miniflare run only while generating), and
+[`scripts/workerd.sh`](scripts/workerd.sh) keeps plain workerd running (~50 MiB).
+
+```bash
+npm ci
+npm run selfhost:build   # bundle + write config.capnp (private, gitignored)
+npm run selfhost         # serve on 127.0.0.1:8790, cron socket on 127.0.0.1:8791
+```
+
+`HOST`, `PORT` and `CRON_PORT` go in `.env`; secrets (`EMAIL_QUALITY_KEY`,
+`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `MJML_*`) in `.dev.vars`. Regenerate
+with `npm run selfhost:build` after any code, config or secret change, then
+restart (or `kill -USR2` the script to restart workerd in place). State (TENANTS
+KV, Durable Objects) lives in `.wrangler/state/v3`; back it up.
+
+1. **Proxy.** Serve an https name through nginx to `127.0.0.1:8790`
+   ([`docs/nginx-selfhost.conf`](docs/nginx-selfhost.conf)). The CMS accepts only
+   https, public-hostname plugin URLs (plain http only for `localhost`).
+2. **Move the tenant record; keep its `signKey`.** Re-enrolling mints a new
+   `signKey`, which breaks QR codes and RSVP links already sent. Copy the
+   existing record instead, with workerd stopped (it holds the CMS secret):
+
+   ```bash
+   # where Cloudflare credentials are available, using wrangler.toml:
+   npx wrangler kv key get --remote --binding TENANTS "tenant:https://cms.example.com" > tenant.json
+   # on the server:
+   npx wrangler kv key put --local -c wrangler.selfhost.toml --binding TENANTS \
+     "tenant:https://cms.example.com" "$(cat tenant.json)" && rm tenant.json
+   ```
+
+3. **Point the CMS at it.** Admin → Plugins → events → Edit, set the URL to the
+   new https origin.
+4. **Keep it running**, for example with systemd:
+
+   ```ini
+   [Service]
+   WorkingDirectory=/srv/cms-plugin-events
+   ExecStart=/srv/cms-plugin-events/scripts/workerd.sh
+   Environment=CRON_SECONDS=0
+   Restart=always
+   ```
+
+Differences from Cloudflare:
+
+- **QR ticket PNG download answers 503**: it needs Cloudflare Browser Run. The
+  SVG QR codes and labels are unaffected.
+- **No `IMPORT_FILES`**: guest imports parse uploads in-process.
+- **Email goes through AWS SES** (no `send_email` binding off Cloudflare).
+  Scheduled blasts need `[triggers] crons` in the self-host config plus
+  `CRON_SECONDS=60`; a queue, if enabled, is held in memory.
+- **Outbound fetches reach public addresses only.** The CMS hostname must
+  resolve to a public IP that the server can reach itself (check with
+  `curl -I https://cms.example.com` from the server).
+- Cloudflare's subrequest cap does not apply; import passes stay bounded anyway.
+
 ## Email delivery setup
 
 EDM sending has two interchangeable backends. `deliverQueuedEmail`

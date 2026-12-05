@@ -1,0 +1,58 @@
+# Self-hosted config: run this plugin on the same server as a self-hosted CMS
+# on plain workerd (`npm run selfhost:build`, then `npm run selfhost`). See
+# README "Self-host next to the CMS". Never `wrangler deploy` this file.
+#
+# Differs from wrangler.toml only where a binding exists on Cloudflare alone:
+#   - no [browser]: the QR ticket PNG download answers 503 (the SVG QR works);
+#   - no IMPORT_FILES service: guest imports parse the upload in-process;
+#   - no CMS_URL var: tenants come from TENANTS records (see README).
+name = "worker-cms-plugin-events"
+main = "src/index.ts"
+compatibility_date = "2026-07-14"
+compatibility_flags = ["nodejs_compat", "global_fetch_strictly_public"]
+
+[assets]
+directory = "./views"
+binding = "VIEWS"
+run_worker_first = true
+
+[version_metadata]
+binding = "CF_VERSION_METADATA"
+
+# Stored on disk in .wrangler/state/v3. Keep this id: the tenant record copied
+# with `wrangler kv key put --local -c wrangler.selfhost.toml` lands under it.
+[[kv_namespaces]]
+binding = "TENANTS"
+id = "5511819de9f24bd596b25996e2b39eff"
+
+[[durable_objects.bindings]]
+name = "EDM_QUEUE_PROGRESS"
+class_name = "EdmQueueProgress"
+
+[[migrations]]
+tag = "edm-queue-progress-v1"
+new_sqlite_classes = ["EdmQueueProgress"]
+
+[vars]
+# Only the listed CMS origin(s) may enroll through Admin → Plugins → Connect.
+# TENANT_ENROLL_ORIGINS = "https://cms.example.com"
+# PUBLIC_BASE_URL = "https://rsvp.example.com"
+# CHECKIN_BASE_URL = "https://checkin.example.com"
+# EMAIL_FROM = "events@example.com"
+# AWS_SES_REGION = "ap-southeast-1"
+
+# Email goes through AWS SES (the Cloudflare send_email binding does not exist
+# off Cloudflare). Put AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, and the MJML_*
+# keys if used, in .dev.vars next to this file.
+
+# Scheduled blasts: set CRON_SECONDS=60 for scripts/workerd.sh to fire them.
+# [triggers]
+# crons = ["* * * * *"]
+
+# Per-recipient send queue. Held in memory: queued messages are lost on restart.
+# [[queues.producers]]
+# binding = "MAIL_QUEUE"
+# queue = "cms-edm-mail"
+# [[queues.consumers]]
+# queue = "cms-edm-mail"
+# max_concurrency = 1
