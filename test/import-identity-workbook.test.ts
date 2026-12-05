@@ -328,3 +328,22 @@ describe('import identity error details', () => {
     expect(html).toContain('grace@example.com');
   });
 });
+
+describe('guest ID settles a shared guest number', () => {
+  it('matches the row by guest ID when its guest number is shared by stored guests', async () => {
+    const a = guest(11, '', 'Fred Lam', 'fred@example.com'); a.lect = { ...a.lect, no: '484' };
+    const b = guest(12, '', 'Andrew Lui', 'andrew@example.com'); b.lect = { ...b.lect, no: '484' };
+    const f = setup([a, b]);
+    const csv = 'id,name,primary_email,no,nationality\n11,Fred Lam,fred@example.com,484,Chinese\n12,Andrew Lui,andrew@example.com,,\n';
+    expect((await worker.fetch(request('/rsvp/8/import/confirm', new URLSearchParams({ csv })), env)).status).toBe(302);
+    expect(f.writes).toEqual([expect.objectContaining({ method: 'PUT', body: { lect: { nationality: 'Chinese' } } })]);
+    expect(f.pages.filter(p => p.page_type === 'guest')).toHaveLength(2);
+  });
+});
+
+describe('workbook numbers', () => {
+  it('keeps every digit of long numbers Excel would show in scientific notation', async () => {
+    const sheets = await readImportSheets(workbook({ VIP: [['name', 'phone'], ['Jenny', 447702358205], ['Ada', 85228783300]] }));
+    expect(sheetObjects(sheets[0]).map(row => row.phone)).toEqual(['447702358205', '85228783300']);
+  });
+});

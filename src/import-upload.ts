@@ -54,11 +54,26 @@ export async function readImportSheets(file: File): Promise<ImportSheet[]> {
     const range = sheet['!fullref'] || sheet['!ref'];
     if (range && utils.decode_range(range).e.r >= MAX_ROWS + 5) throw new ImportValidationError(`Sheet “${name}” exceeds 50,000 rows.`);
     if (range && (utils.decode_range(range).e.r + 1) * (utils.decode_range(range).e.c + 1) > 1_000_000) throw new ImportValidationError(`Sheet “${name}” exceeds one million cells.`);
+    keepWholeNumbers(sheet);
     const rows = utils.sheet_to_json<string[]>(sheet, { header: 1, raw: false, defval: '', blankrows: false });
     total += rows.length;
     if (total > MAX_ROWS + 100) throw new ImportValidationError('The workbook contains more than 50,000 rows.');
     return { name, rows };
   });
+}
+/**
+ * A General-format number cell displays long integers in scientific notation
+ * ("4.47702E+11"), which drops digits from phone numbers and IDs. Use the
+ * cell's whole value for those instead of its displayed text.
+ */
+function keepWholeNumbers(sheet: Record<string, unknown>): void {
+  for (const [address, cell] of Object.entries(sheet)) {
+    if (address.startsWith('!') || !cell || typeof cell !== 'object') continue;
+    const { t, v, w } = cell as { t?: string; v?: unknown; w?: unknown };
+    if (t === 'n' && typeof v === 'number' && Number.isSafeInteger(v) && typeof w === 'string' && /e[+-]?\d+$/i.test(w)) {
+      (cell as { w: string }).w = String(v);
+    }
+  }
 }
 export function legacyHeader(value: string): string {
   return value.replace(/^\uFEFF/, '').trim().toLowerCase().replace(/[\s.()/\-]+/g, '_').replace(/_+/g, '_').replace(/^_|_$/g, '');
