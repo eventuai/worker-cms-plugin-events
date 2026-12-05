@@ -64,6 +64,13 @@ const COLOR_TAGS = ['red', 'orange', 'yellow', 'green', 'blue', 'purple', 'gray'
 const IMPORT_CREATE_BATCH = 25;
 
 /**
+ * Guests one `PATCH /__cms/pages/batch` call updates during import. A batch is
+ * one host write, so a large re-import that only fills blank fields finishes in
+ * one or two passes instead of one pass per 40 guests.
+ */
+const IMPORT_UPDATE_BATCH = 25;
+
+/**
  * Host write calls one import/confirm pass may spend before handing back a
  * self-resubmitting progress page. Cloudflare caps subrequests per Worker
  * invocation (50 free / 1000 paid); blowing the cap kills the request with an
@@ -2506,8 +2513,8 @@ function isSubrequestLimitError(error: unknown): boolean {
 
 /**
  * Applies as much of one classify plan as the pass budget allows — creates
- * first (batched), then per-guest updates — and reports what this call
- * actually wrote. Hitting the runtime subrequest cap marks the pass capped
+ * first, then lect-only updates (both batched), then renames one by one —
+ * and reports what this call actually wrote. Hitting the runtime subrequest cap marks the pass capped
  * instead of crashing the request; everything already written stays written.
  */
 async function applyImportPlan(
@@ -2526,10 +2533,18 @@ async function applyImportPlan(
       result.created += chunk.length;
       pass.created += chunk.length;
     }
-    for (const entry of updates) {
+    // The batch route merges lect only, so a page-name change still needs its own PUT.
+    for (const chunk of chunks(updates.filter(entry => !entry.name), IMPORT_UPDATE_BATCH)) {
       if (pass.done) return result;
       pass.spent += 1;
-      await cms.update(entry.id, { ...(entry.name ? { name: entry.name } : {}), lect: entry.lect });
+      await cms.batchUpdate(chunk.map(entry => ({ id: entry.id, lect: entry.lect })));
+      result.updated += chunk.length;
+      pass.updated += chunk.length;
+    }
+    for (const entry of updates.filter(entry => entry.name)) {
+      if (pass.done) return result;
+      pass.spent += 1;
+      await cms.update(entry.id, { name: entry.name, lect: entry.lect });
       result.updated += 1;
       pass.updated += 1;
     }

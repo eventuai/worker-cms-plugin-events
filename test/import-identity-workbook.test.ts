@@ -29,6 +29,10 @@ function setup(initial = [guest(11, '001')]) {
     const url = new URL(String(input)); const method = init?.method || 'GET';
     if (method !== 'GET') {
       const body = JSON.parse(String(init?.body)) as CmsPageInput & { pages?: CmsPageInput[] }; writes.push({ method, body });
+      if (url.pathname === '/__cms/pages/batch' && method === 'PATCH') {
+        const updated = body.pages!.map(input => { const p = pages.find(p => p.id === input.id)!; p.lect = { ...p.lect, ...input.lect }; return p; });
+        return Response.json({ updated, errors: [] });
+      }
       if (url.pathname === '/__cms/pages/batch') {
         const created = body.pages!.map(p => ({ ...base, page_type: p.page_type || 'guest', name: p.name || '', lect: p.lect || {}, ...p, id: next++ })); pages.push(...created); return Response.json({ pages: created, errors: [] });
       }
@@ -141,7 +145,7 @@ it.each(['/rsvp/8/import', '/events/7/import'])('previews and applies only the c
   }]);
   expect(f.writes).toHaveLength(0);
   expect((await worker.fetch(request(`${path}/confirm`, new URLSearchParams({ csv: data.csv })), env)).status).toBe(302);
-  expect(f.writes).toEqual([{ method: 'PUT', body: { lect: { color_tag: 'red' } } }]);
+  expect(f.writes).toEqual([{ method: 'PATCH', body: { pages: [{ id: 11, lect: { color_tag: 'red' } }] } }]);
   expect(f.pages.find(p => p.id === 11)).toMatchObject({ name: stored.name, lect: { name: { en: stored.name }, display_name: 'Ada Lovelace' } });
 });
 
@@ -154,7 +158,7 @@ it('accepts ID-only color updates and rejects an ID absent from the target list'
   const { data } = await preview.json() as { data: { csv: string } };
   expect(f.writes).toHaveLength(0);
   expect((await worker.fetch(request('/events/7/import/confirm', new URLSearchParams({ csv: data.csv })), env)).status).toBe(302);
-  expect(f.writes).toEqual([{ method: 'PUT', body: { lect: { color_tag: 'purple' } } }]);
+  expect(f.writes).toEqual([{ method: 'PATCH', body: { pages: [{ id: 11, lect: { color_tag: 'purple' } }] } }]);
 });
 
 it('retains alternate per-sheet name/email columns and Chinese-only guest identities', async () => {
@@ -220,7 +224,7 @@ it.each(['/rsvp/8/import', '/events/7/import'])('uses Import / Export to review 
   expect(f.writes).toHaveLength(0);
   const applied = await confirm(path, { import_id: importId, csv: 'id,color\n11,red' });
   expect(applied.status).toBe(302);
-  expect(f.writes).toEqual([{ method: 'PUT', body: { lect: { color_tag: 'purple' } } }]);
+  expect(f.writes).toEqual([{ method: 'PATCH', body: { pages: [{ id: 11, lect: { color_tag: 'purple' } }] } }]);
 });
 
 describe('legacy guest-list CSV columns', () => {
@@ -267,8 +271,8 @@ describe('legacy guest-list CSV columns', () => {
     const f = setup([existing]);
     const csv = 'name,primary_email,plus_one_qrcode_label,plus_one_2_qrcode_label\nMr. John Doe,john@example.com,New,\n';
     expect((await worker.fetch(request('/rsvp/8/import/confirm', new URLSearchParams({ csv })), env)).status).toBe(302);
-    const put = f.writes.find(w => w.method === 'PUT')!;
-    expect(put.body.lect).toEqual({ plus_one_qrcode: [{ label: 'New', extra: 'keep' }, { label: 'Second' }] });
+    const patch = f.writes.find(w => w.method === 'PATCH')!;
+    expect(patch.body.pages![0].lect).toEqual({ plus_one_qrcode: [{ label: 'New', extra: 'keep' }, { label: 'Second' }] });
   });
 
   it('rejects an unrecognised not_send value before writing', async () => {
@@ -336,7 +340,7 @@ describe('guest ID settles a shared guest number', () => {
     const f = setup([a, b]);
     const csv = 'id,name,primary_email,no,nationality\n11,Fred Lam,fred@example.com,484,Chinese\n12,Andrew Lui,andrew@example.com,,\n';
     expect((await worker.fetch(request('/rsvp/8/import/confirm', new URLSearchParams({ csv })), env)).status).toBe(302);
-    expect(f.writes).toEqual([expect.objectContaining({ method: 'PUT', body: { lect: { nationality: 'Chinese' } } })]);
+    expect(f.writes).toEqual([{ method: 'PATCH', body: { pages: [{ id: 11, lect: { nationality: 'Chinese' } }] } }]);
     expect(f.pages.filter(p => p.page_type === 'guest')).toHaveLength(2);
   });
 });
@@ -345,5 +349,19 @@ describe('workbook numbers', () => {
   it('keeps every digit of long numbers Excel would show in scientific notation', async () => {
     const sheets = await readImportSheets(workbook({ VIP: [['name', 'phone'], ['Jenny', 447702358205], ['Ada', 85228783300]] }));
     expect(sheetObjects(sheets[0]).map(row => row.phone)).toEqual(['447702358205', '85228783300']);
+  });
+});
+
+describe('batched guest updates', () => {
+  it('batches field-only updates and sends a page rename on its own', async () => {
+    const f = setup([guest(11, '', 'Old Name'), guest(12, '', 'Keep Name')]);
+    const csv = 'id,page_name,color\n11,New Name,\n12,,red\n';
+    expect((await worker.fetch(request('/rsvp/8/import/confirm', new URLSearchParams({ csv })), env)).status).toBe(302);
+    expect(f.writes).toEqual([
+      { method: 'PATCH', body: { pages: [{ id: 12, lect: { color_tag: 'red' } }] } },
+      { method: 'PUT', body: expect.objectContaining({ name: 'New Name' }) },
+    ]);
+    expect(f.pages.find(p => p.id === 11)!.name).toBe('New Name');
+    expect(f.pages.find(p => p.id === 12)!.name).toBe('Keep Name');
   });
 });

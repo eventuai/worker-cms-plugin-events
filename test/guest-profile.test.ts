@@ -99,6 +99,11 @@ describe('profile persistence and legacy CC migration', () => {
     const writes: Array<{ path: string; body: Record<string, unknown> }> = [];
     const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(String(input));
+      if (init?.method === 'PATCH' && url.pathname === '/__cms/pages/batch') {
+        const body = JSON.parse(String(init.body)) as { pages: Array<{ id: number; lect: Record<string, unknown> }> };
+        for (const p of body.pages) { writes.push({ path: url.pathname, body: p }); if (p.id === guest.id) guest.lect = { ...guest.lect, ...p.lect }; }
+        return Response.json({ updated: body.pages.map(p => ({ ...guest, lect: guest.lect, id: p.id })), errors: [] });
+      }
       if (['PUT', 'POST'].includes(init?.method ?? '')) {
         const body = JSON.parse(String(init!.body));
         writes.push({ path: url.pathname, body });
@@ -143,10 +148,11 @@ describe('profile persistence and legacy CC migration', () => {
     const csv = 'name,email,bio\nAda Lovelace,ada@example.com,"First\n\nSecond"\n';
     const run = () => worker.fetch(req('/rsvp/8/import/confirm', new URLSearchParams({ csv, mode: 'new_and_update' })), env);
     expect((await run()).status).toBe(302);
-    expect(writes.filter(w => w.path.endsWith('/9'))).toHaveLength(1);
-    expect(writes.find(w => w.path.endsWith('/9'))!.body.lect).toMatchObject({ bio: 'First\n\nSecond' });
+    const guestWrites = () => writes.filter(w => w.path === '/__cms/pages/batch' && w.body.id === 9);
+    expect(guestWrites()).toHaveLength(1);
+    expect(guestWrites()[0].body.lect).toMatchObject({ bio: 'First\n\nSecond' });
     expect((await run()).status).toBe(302);
-    expect(writes.filter(w => w.path.endsWith('/9'))).toHaveLength(1);
+    expect(guestWrites()).toHaveLength(1);
   });
   it('queues linked recipients using batched current assistants, never old spouse CC', async () => {
     const { fetcher } = setup({ assistant: [{ email: 'pa@example.com' }], spouse: [{ email: 'spouse@example.com' }] });

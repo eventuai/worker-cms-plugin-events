@@ -4815,6 +4815,11 @@ describe('per-list import preview', () => {
         sink?.creates?.push(JSON.parse(String(init.body)));
         return Response.json({ page: { id: 200 } });
       }
+      if (url.pathname === '/__cms/pages/batch' && init?.method === 'PATCH') {
+        const body = JSON.parse(String(init.body)) as { pages: Array<{ id: number; lect: unknown }> };
+        for (const page of body.pages) sink?.updates?.push({ id: page.id, body: { lect: page.lect } });
+        return Response.json({ updated: body.pages.map((page) => ({ id: page.id })), errors: [] });
+      }
       const updateMatch = url.pathname.match(/^\/__cms\/pages\/(\d+)$/);
       if (updateMatch && init?.method === 'PUT') {
         sink?.updates?.push({ id: Number(updateMatch[1]), body: JSON.parse(String(init.body)) });
@@ -5033,9 +5038,11 @@ describe('per-list import preview', () => {
 // fires) and hands back a progress page that resubmits the same CSV, instead of
 // dying with an unhandled "Too many subrequests" (Cloudflare error 1101).
 describe('resumable import confirm', () => {
-  const GUEST_COUNT = 45; // over the 40-call pass budget when every row is an update
+  // Updates go 25 guests per batch call, so 41 calls (one over the 40-call
+  // pass budget) need 1001+ updates: 1005 leaves 5 for the follow-up pass.
+  const GUEST_COUNT = 1005;
 
-  // Existing guests g1..g45; the first `withPhone` already have the CSV's phone.
+  // Existing guests g1..g1005; the first `withPhone` already have the CSV's phone.
   const manyGuests = (withPhone: number) => Array.from({ length: GUEST_COUNT }, (_, i) => ({
     id: 100 + i,
     page_type: 'guest',
@@ -5045,11 +5052,11 @@ describe('resumable import confirm', () => {
   }));
   const manyCsv = ['name,email,phone', ...Array.from({ length: GUEST_COUNT }, (_, i) => `G${i + 1},g${i + 1}@x.io,555-${1000 + i}`)].join('\n');
 
-  type Sink = { updates: Array<{ id: number; body: unknown }> };
+  type Sink = { calls: number; updates: Array<{ id: number; lect: unknown }> };
 
-  // Mirrors listFetch, plus an optional PUT count after which the runtime
-  // subrequest cap "fires" (fetch itself throws; no request goes out).
-  const resumableFetch = (guests: Array<Record<string, unknown>>, sink: Sink, capAfterPuts = Infinity) =>
+  // Mirrors listFetch, plus an optional batch-call count after which the
+  // runtime subrequest cap "fires" (fetch itself throws; no request goes out).
+  const resumableFetch = (guests: Array<Record<string, unknown>>, sink: Sink, capAfterCalls = Infinity) =>
     vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input : input.url);
       if (url.pathname === '/__cms/pages/8') {
@@ -5059,11 +5066,12 @@ describe('resumable import confirm', () => {
       if (url.pathname === '/__cms/pages' && url.searchParams.get('page_type') === 'guest') {
         return Response.json({ pages: guests, total: guests.length });
       }
-      const updateMatch = url.pathname.match(/^\/__cms\/pages\/(\d+)$/);
-      if (updateMatch && init?.method === 'PUT') {
-        if (sink.updates.length >= capAfterPuts) throw new Error('Too many subrequests.');
-        sink.updates.push({ id: Number(updateMatch[1]), body: JSON.parse(String(init.body)) });
-        return Response.json({ page: { id: Number(updateMatch[1]) } });
+      if (url.pathname === '/__cms/pages/batch' && init?.method === 'PATCH') {
+        if (sink.calls >= capAfterCalls) throw new Error('Too many subrequests.');
+        sink.calls += 1;
+        const body = JSON.parse(String(init.body)) as { pages: Array<{ id: number; lect: unknown }> };
+        sink.updates.push(...body.pages);
+        return Response.json({ updated: body.pages.map((page) => ({ id: page.id })), errors: [] });
       }
       return new Response('not found', { status: 404 });
     });
@@ -5075,49 +5083,51 @@ describe('resumable import confirm', () => {
   }), env({ CMS_URL: 'https://cms.test', PLUGIN_SECRET: 'shared-secret' }));
 
   it('stops at the pass budget and returns an auto-continuing progress page', async () => {
-    const sink: Sink = { updates: [] };
+    const sink: Sink = { calls: 0, updates: [] };
     vi.stubGlobal('fetch', resumableFetch(manyGuests(0), sink));
 
     const response = await confirmMany();
 
     expect(response.status).toBe(200);
-    expect(sink.updates).toHaveLength(40); // pass budget, not all 45
+    expect(sink.calls).toBe(40); // pass budget: 40 batch calls of 25 guests
+    expect(sink.updates).toHaveLength(1000);
     const html = await renderedText(response);
-    expect(html).toContain('40 updated this pass');
+    expect(html).toContain('1000 updated this pass');
     expect(html).toContain('5 record(s) left');
     expect(html).toContain('data-auto="1"');
     expect(html).toContain('name="csv"');
   });
 
   it('completes on the follow-up pass once earlier rows re-classify as unchanged', async () => {
-    // Same CSV, but the first 40 guests now carry the imported phone (the
+    // Same CSV, but the first 1000 guests now carry the imported phone (the
     // previous pass wrote them) — classify leaves only the last 5 to update.
-    const sink: Sink = { updates: [] };
-    vi.stubGlobal('fetch', resumableFetch(manyGuests(40), sink));
+    const sink: Sink = { calls: 0, updates: [] };
+    vi.stubGlobal('fetch', resumableFetch(manyGuests(1000), sink));
 
     const response = await confirmMany();
 
     expect(response.status).toBe(302);
     expect(response.headers.get('location')).toBe('/admin/plugins/events/rsvp/8');
-    expect(sink.updates.map((entry) => entry.id)).toEqual([140, 141, 142, 143, 144]);
+    expect(sink.calls).toBe(1);
+    expect(sink.updates.map((entry) => entry.id)).toEqual([1100, 1101, 1102, 1103, 1104]);
   });
 
   it('turns a mid-pass runtime subrequest cap into a progress page instead of crashing', async () => {
-    const sink: Sink = { updates: [] };
+    const sink: Sink = { calls: 0, updates: [] };
     vi.stubGlobal('fetch', resumableFetch(manyGuests(0), sink, 3));
 
     const response = await confirmMany();
 
     expect(response.status).toBe(200);
-    expect(sink.updates).toHaveLength(3);
+    expect(sink.updates).toHaveLength(75);
     const html = await renderedText(response);
-    expect(html).toContain('3 updated this pass');
-    expect(html).toContain('42 record(s) left');
+    expect(html).toContain('75 updated this pass');
+    expect(html).toContain('930 record(s) left');
     expect(html).toContain('data-auto="1"');
   });
 
   it('does not auto-continue a pass that wrote nothing', async () => {
-    const sink: Sink = { updates: [] };
+    const sink: Sink = { calls: 0, updates: [] };
     vi.stubGlobal('fetch', resumableFetch(manyGuests(0), sink, 0)); // cap fires on the first write
 
     const response = await confirmMany();
