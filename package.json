@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
-    "selfhost:build": "node server-workerd.mjs --build",
+    "selfhost:build": "node scripts/build-workerd.mjs",
     "selfhost": "scripts/workerd.sh",
     "test": "vitest run",
     "test:edm-queue:workerd": "node --test test/edm-queue.workerd.mjs",

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Serve the plugin on plain workerd, next to a self-hosted CMS.
 #
-# Run `node server-workerd.mjs --build` first; it writes config.capnp. Run this
+# Run `npm run selfhost:build` first; it writes config.capnp. Run this
 # from the repo root (systemd WorkingDirectory). It keeps workerd running
 # without a resident Node/Miniflare process and:
 #   - exits with workerd's status if workerd exits (let systemd restart it);

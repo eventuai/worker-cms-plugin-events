@@ -87,9 +87,10 @@ No `wrangler.toml` change or CMS redeploy is needed. The manifest is
 ## Self-host next to the CMS (workerd)
 
 For a self-hosted CMS, running the plugin on the same server removes the
-internet round trip on every `/__cms/*` call. `server-workerd.mjs` writes a
-standalone `config.capnp` from [`wrangler.selfhost.toml`](wrangler.selfhost.toml)
-(Node and Miniflare run only while generating), and
+internet round trip on every `/__cms/*` call. [`scripts/build-workerd.mjs`](scripts/build-workerd.mjs)
+bundles the worker and writes a standalone `config.capnp` from
+[`wrangler.selfhost.toml`](wrangler.selfhost.toml) (Node and Miniflare run only
+while building; add `--no-bundle` to reuse the last bundle), and
 [`scripts/workerd.sh`](scripts/workerd.sh) keeps plain workerd running (~50 MiB).
 
 ```bash
