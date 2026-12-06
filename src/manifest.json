@@ -4,6 +4,7 @@
   "version": "0.1.0",
   "trustLevel": "trusted-ui",
   "autoTenant": true,
+  "tenantVars": ["EMAIL_QUALITY_KEY"],
   "i18n": true,
   "hooks": ["create", "submission", "publish", "unpublish", "delete"],
   "autoPublishTypes": ["event", "guest", "mail_list", "edm", "label"],

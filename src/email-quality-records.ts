@@ -26,7 +26,7 @@ export function qualityDelivery(record: CmsPage | undefined, fallback: 'good' | 
 export interface QualityKeyEnv { EMAIL_QUALITY_KEY?: string }
 export const QUALITY_RECORD_NAME = 'Email quality record';
 export class QualityKeyMissingError extends Error {
-  constructor() { super('Set the EMAIL_QUALITY_KEY secret (wrangler secret put EMAIL_QUALITY_KEY) so email quality records can be found and saved.'); }
+  constructor() { super('Set EMAIL_QUALITY_KEY in Admin → Plugins → Edit (Tenant variables) or as a Worker secret (wrangler secret put EMAIL_QUALITY_KEY) so email quality records can be found and saved.'); }
 }
 const hex = (bytes: ArrayBuffer): string => Array.from(new Uint8Array(bytes), value => value.toString(16).padStart(2, '0')).join('');
 /** Slug for each address, keyed with one imported key. */

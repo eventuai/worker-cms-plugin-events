@@ -73,6 +73,7 @@ import {
 } from './submissions';
 import {
   allTenants,
+  handleTenantConfig,
   handleTenantEnroll,
   handleTenantRevoke,
   redirect,
@@ -115,6 +116,9 @@ export default {
     }
     if (path === '/__plugin/tenants/revoke') {
       return handleTenantRevoke(request, baseEnv);
+    }
+    if (path === '/__plugin/tenants/config') {
+      return handleTenantConfig(request, baseEnv, { tenantVars: MANIFEST.tenantVars });
     }
 
     // Secret-authenticated host calls resolve their tenant (x-cms-tenant +
