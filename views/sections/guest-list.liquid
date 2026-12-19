@@ -40,13 +40,13 @@
     {% if hasEdm %}
       <div class="flex flex-wrap items-center gap-2">
         <a class="inline-block px-3 py-2 rounded-lg text-sm font-semibold text-indigo-600 hover:text-indigo-800" href="{{ edmEditHref }}">Edit “{{ edmName }}” ↗</a>
-        <form method="post" action="{{ autoSendGoodAction }}" data-confirm="{{ "events.views.guest_list.send_this_edm_to_all_good_quality_guests_not_sent_yet" | t }}">
+        <form method="post" action="{{ autoSendGoodAction }}" data-auto-send-form data-confirm="{{ "events.views.guest_list.send_this_edm_to_all_good_quality_guests_not_sent_yet" | t }}">
           <button type="submit" class="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-green-600 px-4 text-sm font-semibold text-white hover:bg-green-700 cursor-pointer" title="{{ "events.views.guest_list.auto_send_good" | t }}" aria-label="{{ "events.views.guest_list.auto_send_good" | t }}">
             <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><use href="/assets/icons.svg#cloud-upload"></use></svg>
             <span class="hidden lg:inline">{{ "events.views.guest_list.auto_send_good_2" | t }}</span>
           </button>
         </form>
-        <form method="post" action="{{ autoSendRiskyAction }}" data-confirm="{{ "events.views.guest_list.send_this_edm_to_all_risky_quality_guests_not_sent_yet" | t }}">
+        <form method="post" action="{{ autoSendRiskyAction }}" data-auto-send-form data-confirm="{{ "events.views.guest_list.send_this_edm_to_all_risky_quality_guests_not_sent_yet" | t }}">
           <button type="submit" class="inline-flex h-10 items-center justify-center gap-2 rounded-lg border border-amber-300 bg-amber-50 px-4 text-sm font-semibold text-amber-700 hover:bg-gray-50 cursor-pointer" title="{{ "events.views.guest_list.auto_send_risky" | t }}" aria-label="{{ "events.views.guest_list.auto_send_risky" | t }}">
             <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><use href="/assets/icons.svg#cloud-upload"></use></svg>
             <span class="hidden lg:inline">{{ "events.views.guest_list.auto_send_risky_2" | t }}</span>

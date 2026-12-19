@@ -37,6 +37,7 @@ import {
   sendEdmToGuest,
   type EdmEnv,
 } from './edm';
+import { attachmentProblem, type AttachmentCache } from './edm-attachments';
 import { chineseSearchVariants } from './chinese';
 import { archivedEventImmutable, forbidden, type EventAdminAccess } from './permissions';
 import { adminView } from './templates/views';
@@ -970,6 +971,8 @@ async function sendGuestEdm(request: Request, cms: CmsClient, views: Fetcher, en
   } catch (error) {
     return listFlash(listId, error instanceof Error ? `Unable to publish RSVP: ${error.message}` : 'Unable to publish RSVP', returnTo);
   }
+  const problem = await attachmentProblem(env, edm);
+  if (problem) return listFlash(listId, problem, returnTo);
   await chargeCreditAction(cms, 'send_edm', 1, {
     entityType: 'guest',
     entityId: guestId,
@@ -1024,7 +1027,21 @@ async function autoSendEdm(request: Request, cms: CmsClient, views: Fetcher, env
   const quality = params.get('quality') === 'risky' ? 'risky' : 'good';
   const batchId = edmBatchToken(params.get('batch_id'));
   if (!batchId) return new Response('Invalid EDM batch ID', { status: 400 });
-  const guests = await cms.listAll('guest', { pointer: { key: 'mail_list', value: listId } });
+
+  // The list filters in the browser without changing the URL, so auto-send.js
+  // submits the guests on screen. Without that list, refuse: sending to
+  // everyone could reach guests the filter had excluded.
+  const form = await request.formData().catch(() => new FormData());
+  if (!form.has('guest_ids')) {
+    return listFlash(listId, 'Nothing was sent: the page did not say which guests are shown. Reload the page and try again. If this continues, approve the Events plugin’s updated scripts in the CMS.');
+  }
+  const shown = new Set(formText(form, 'guest_ids').split(',').map(pageId));
+  const attachments: AttachmentCache = new Map();
+  const problem = await attachmentProblem(env, edm, attachments);
+  if (problem) return listFlash(listId, problem);
+
+  const guests = (await cms.listAll('guest', { pointer: { key: 'mail_list', value: listId } })).filter((guest) => shown.has(guest.id));
+  if (!guests.length) return listFlash(listId, 'Nothing was sent: no guests are shown.');
   const qualityRecords = await readEmailQuality(cms, env, guests.map(guest => attr(guest.lect, 'email')));
   const candidates = guests.filter((guest) => {
     const paused = truthyAttr(guest.lect, 'not_send');
@@ -1053,7 +1070,7 @@ async function autoSendEdm(request: Request, cms: CmsClient, views: Fetcher, env
       continue;
     }
     try {
-      await sendEdmToGuest(cms, views, env, edm, context.eventId, listId, guest);
+      await sendEdmToGuest(cms, views, env, edm, context.eventId, listId, guest, attachments);
       await recordSentEdm(cms, guest, edm);
       sent++;
     } catch {

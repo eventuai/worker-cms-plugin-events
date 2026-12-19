@@ -92,6 +92,15 @@ describe('SES adapter', () => {
     expect(body.Destination).toEqual({ ToAddresses: ['guest@example.com'] });
   });
 
+  it('sends attachments as base64', async () => {
+    const captured = stubSesFetch();
+    const content = new Uint8Array([37, 80, 68, 70]).buffer;
+    await sendViaSes(SES_ENV, email({ attachments: [{ filename: 'a.pdf', type: 'application/pdf', disposition: 'attachment', content }] }));
+    expect(JSON.parse(captured.body ?? '').Content.Simple.Attachments).toEqual([{
+      FileName: 'a.pdf', ContentType: 'application/pdf', ContentDisposition: 'ATTACHMENT', ContentTransferEncoding: 'BASE64', RawContent: 'JVBERg==',
+    }]);
+  });
+
   it('signs the session token in for temporary credentials', async () => {
     const captured = stubSesFetch();
     await sendViaSes({ ...SES_ENV, AWS_SESSION_TOKEN: 'sts-token' }, email());

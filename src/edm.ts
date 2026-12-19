@@ -1,6 +1,8 @@
 import { qrCaption } from './qr-labels';
 import { plusGuestDetails } from './plus-guests';
 import { assistantCcEmails } from './contact-email';
+import { attachmentProblem, edmAttachments, loadAttachments, type AttachmentCache, type AttachmentFile, type EmailAttachment } from './edm-attachments';
+import { salutation } from './salutation';
 import { CmsApiError, CmsClient, attr, blocks, chargeCreditAction, items, localized, pointer, type CmsPage } from './cms';
 import type { QueueProgress } from './edm-queue';
 import { compactCheckinCode, signPayload } from './crypto';
@@ -25,12 +27,15 @@ export interface OutboundEmail {
   /** Optional Bcc recipients (the EDM's `bcc`, parsed into a list). Omitted when empty. */
   bcc?: string[];
   cc?: string[];
+  attachments?: EmailAttachment[];
 }
 
 export interface EmailDelivery extends OutboundEmail {
   edmId: number;
   guestId?: number;
   queueAttemptId?: string;
+  /** Files to load and attach at delivery time. */
+  attachmentFiles?: AttachmentFile[];
   /** Tenant (CMS) this delivery belongs to — the queue consumer re-resolves
    *  the tenant's env (EMAIL_FROM overrides etc.) before sending. */
   tenantId?: string;
@@ -345,7 +350,7 @@ function editField(
 
 function pageFieldType(type: string): string {
   const normalized = type.trim().toLowerCase();
-  if (['text', 'email', 'tel', 'url', 'number', 'date', 'time', 'textarea', 'select', 'radio', 'checkbox', 'switch', 'boolean', 'color', 'picture', 'richtext/md'].includes(normalized)) return normalized;
+  if (['text', 'email', 'tel', 'url', 'number', 'date', 'time', 'textarea', 'select', 'radio', 'checkbox', 'switch', 'boolean', 'color', 'picture', 'file', 'richtext/md'].includes(normalized)) return normalized;
   return 'text';
 }
 
@@ -367,6 +372,7 @@ function workerPageFieldTemplate(type: string): string {
     'boolean',
     'color',
     'picture',
+    'file',
   ].includes(type)) return `snippets/pagefield/${type}/basic`;
   return '';
 }
@@ -637,7 +643,9 @@ async function waitForEmailSendSlot(env: EdmEnv, knownRate?: number | null): Pro
   }
 }
 
-export async function deliverQueuedEmail(env: EdmEnv, delivery: EmailDelivery, knownRate?: number | null): Promise<void> {
+export async function deliverQueuedEmail(env: EdmEnv, queued: EmailDelivery, knownRate?: number | null, attachmentCache?: AttachmentCache): Promise<void> {
+  const { attachmentFiles, ...delivery } = queued;
+  if (attachmentFiles?.length) delivery.attachments = await loadAttachments(env, attachmentFiles, attachmentCache);
   await waitForEmailSendSlot(env, knownRate);
   const from = delivery.from || env.EMAIL_FROM;
   if (!from) throw new Error('EMAIL_FROM (or the EDM sender) must be configured before sending EDMs');
@@ -661,6 +669,8 @@ export async function dispatchDueMailLists(cms: CmsClient, views: Fetcher, env: 
     const edmId = pageId(pointer(list.lect, 'edm'));
     if (!edmId || Number.isNaN(scheduledAt) || scheduledAt > now || attr(list.lect, 'blasted_at')) continue;
     try {
+      const problem = await attachmentProblem(env, await cms.get(edmId));
+      if (problem) throw new Error(problem);
       const count = await queueGuestList(cms, views, env, edmId, list.id, `scheduled-${scheduledAt}`);
       if (!count) continue;
       if (count.status !== 'complete') {
@@ -810,6 +820,8 @@ async function sendTest(request: Request, cms: CmsClient, views: Fetcher, env: E
   if (!recipient || !isEmail(recipient)) return mailError(views, 'Enter a valid test-recipient email address.', jsonOnly);
   const edm = await cms.get(edmId);
   if (edm.page_type !== 'edm') return notFoundView(views, 'EDM not found.', jsonOnly);
+  const problem = await attachmentProblem(env, edm);
+  if (problem) return mailError(views, problem, jsonOnly);
   await chargeCreditAction(cms, 'send_test_edm', 1, {
     entityType: 'edm',
     entityId: edmId,
@@ -860,6 +872,8 @@ async function sendGuestList(request: Request, cms: CmsClient, views: Fetcher, e
   const batchId = edmBatchToken(form.has('batch_id') ? formText(form, 'batch_id') : null);
   if (!batchId) return new Response('Invalid EDM batch ID', { status: 400 });
   if (!env.EDM_QUEUE_PROGRESS) return mailError(views, 'EDM_QUEUE_PROGRESS must be configured before queueing a blast.', jsonOnly);
+  const problem = await attachmentProblem(env, await cms.get(edmId));
+  if (problem) return mailError(views, problem, jsonOnly);
   const progress = await queueGuestList(cms, views, env, edmId, listId, `manual-${batchId}`);
   if (!progress) return notFoundView(views, 'EDM or guest list not found.', jsonOnly);
   if (progress.status === 'complete') {
@@ -970,6 +984,7 @@ async function queueGuestList(cms: CmsClient, views: Fetcher, env: EdmEnv, edmId
   const values = edmValues(edm);
   const text = plainText(values.heading, values.body);
   const headers = deliveryHeaders(values);
+  const attachmentFiles = edmAttachments(edm);
 
   const contacts = truthyAttr(edm.lect, 'cc_enable') ? await ccContacts(cms, recipients) : new Map<number, CmsPage>();
   const deliveries: EmailDelivery[] = [];
@@ -981,7 +996,7 @@ async function queueGuestList(cms: CmsClient, views: Fetcher, env: EdmEnv, edmId
       rsvpEnabled ? htmlTemplate.replaceAll(RSVP_URL_PLACEHOLDER, rsvpUrl) : htmlTemplate,
       tokenValues,
     );
-    deliveries.push({ from: values.sender, to: recipient, subject: values.subject, html, text, edmId, guestId: guest.id, tenantId: env.CMS_TENANT_ID, ...headers, ...await deliveryCcHeaders(cms, edm, guest, contacts) });
+    deliveries.push({ from: values.sender, to: recipient, subject: values.subject, html, text, edmId, guestId: guest.id, tenantId: env.CMS_TENANT_ID, ...(attachmentFiles.length ? { attachmentFiles } : {}), ...headers, ...await deliveryCcHeaders(cms, edm, guest, contacts) });
   }
 
   const bytes = new TextEncoder();
@@ -1022,14 +1037,16 @@ async function emailFor(
   recipient: string,
   env: EdmEnv,
   options: { rsvpUrl?: string; server?: string; language?: string; tokenValues?: Record<string, string> } = {},
-): Promise<OutboundEmail> {
+): Promise<OutboundEmail & Pick<EmailDelivery, 'attachmentFiles'>> {
   const values = edmValues(edm);
+  const attachmentFiles = edmAttachments(edm);
   return {
     from: values.sender,
     to: recipient,
     subject: values.subject,
     html: await renderEmail(views, edm, env, options),
     text: plainText(values.heading, values.body),
+    ...(attachmentFiles.length ? { attachmentFiles } : {}),
     ...deliveryHeaders(values),
   };
 }
@@ -1115,6 +1132,7 @@ export async function sendEdmToGuest(
   eventId: number | null,
   listId: number,
   guest: CmsPage,
+  attachmentCache?: AttachmentCache,
 ): Promise<void> {
   const recipient = attr(guest.lect, 'email');
   if (!recipient || !isEmail(recipient)) throw new Error('Guest has no valid email address');
@@ -1133,7 +1151,7 @@ export async function sendEdmToGuest(
     tenantId: env.CMS_TENANT_ID,
   };
   if (env.MAIL_QUEUE) await env.MAIL_QUEUE.send(delivery);
-  else await deliverQueuedEmail(env, delivery);
+  else await deliverQueuedEmail(env, delivery, undefined, attachmentCache);
 }
 
 /** Renders the EDM email HTML for one guest (preview), with their signed RSVP link. */
@@ -1192,6 +1210,10 @@ async function renderEmail(
     server,
     rsvpUrl: options.rsvpUrl ?? '',
     rsvp_button: tokens.rsvp_button,
+    quickConfirm: truthyAttr(edm.lect, 'quick_confirm'),
+    acceptLabel: localized(edm.lect, 'rsvp_form_button', options.language) || 'Accept',
+    declineLabel: localized(edm.lect, 'rsvp_form_decline_button', options.language) || 'Decline',
+    declineUrl: declineUrl(options.rsvpUrl ?? ''),
   });
   // Stage 2 — wrap in the MJML document (head attributes from tokens), then compile.
   const mjml = await renderLiquid(views, '/layout/mjml.liquid', { tokens, main });
@@ -1267,6 +1289,7 @@ async function guestEmailTokens(
 ): Promise<Record<string, string>> {
   const language = attr(guest.lect, 'prefer_language');
   const email = attr(guest.lect, 'email');
+  const prefix = attr(guest.lect, 'prefix');
   const enName = guest.name || localized(guest.lect, 'name', language);
   const zhHantName = attr(guest.lect, 'zh_hant_name') || attr(guest.lect, 'zh_hans_name') || enName;
   const zhHansName = attr(guest.lect, 'zh_hans_name') || attr(guest.lect, 'zh_hant_name') || enName;
@@ -1305,9 +1328,9 @@ async function guestEmailTokens(
     zh_hant_name: zhHantName,
     zh_hans_name: zhHansName,
     prefer_name: preferName,
-    salutation: attr(guest.lect, 'prefix'),
-    zh_hant_salutation: attr(guest.lect, 'prefix'),
-    zh_hans_salutation: attr(guest.lect, 'prefix'),
+    salutation: salutation(prefix, language),
+    zh_hant_salutation: salutation(prefix, 'zh-hant'),
+    zh_hans_salutation: salutation(prefix, 'zh-hans'),
     company: attr(guest.lect, 'organization'),
     organization: attr(guest.lect, 'organization'),
     title: attr(guest.lect, 'job_title'),
@@ -1497,6 +1520,12 @@ export async function guestRsvpUrl(env: EdmEnv, eventId: number, listId: number,
   const prefix = PUBLIC_RSVP_LANGUAGES.includes(language) ? `/${language}` : '';
   const suffix = edmId ? `?edm=${edmId}` : '';
   return `${env.PUBLIC_BASE_URL.replace(/\/+$/, '')}${prefix}/rsvp/${eventId}/${listId}/${guest.id}/${signature}${suffix}`;
+}
+
+/** Guest links (and the blast placeholder for them) always end in `?edm=…`. The
+ *  editor preview's `#` and public registration links have nothing to decline. */
+function declineUrl(rsvpUrl: string): string {
+  return rsvpUrl === RSVP_URL_PLACEHOLDER || rsvpUrl.includes('?edm=') ? `${rsvpUrl}&decline=true` : rsvpUrl;
 }
 
 /** EDM styling/line-height defaults — kept in sync with the MJML layout's own

@@ -156,6 +156,7 @@ describe('plugin contract', () => {
       ],
       assets: [
         { path: '/assets/copy-rsvp-link.js', label: 'Copy a guest RSVP link' },
+        { path: '/assets/auto-send.js', label: 'Limit auto-send to the guests shown' },
         { path: '/assets/event-new.js', label: 'New event auto slug' },
         { path: '/assets/editor-scroll.js', label: 'Plugin editor scroll restoration' },
         { path: '/assets/all-guests-embedded.js', label: 'Progressive all-guests table rendering' },
@@ -1794,7 +1795,7 @@ describe('event duplication', () => {
         return Response.json({ page: {
           id: 7, page_type: 'event', name: 'Launch', page_id: 3,
           start: '2026-09-01T18:00', end: null, timezone: '+0800',
-          lect: { _type: 'event', kiosk_title: 'Welcome' },
+          lect: { _type: 'event', kiosk_title: 'Welcome', archived: 'yes', archiving: '', archived_at: '2026-10-01T00:00:00Z' },
         } });
       }
       if (url.pathname === '/__cms/pages' && init?.method === 'POST') {
@@ -1821,6 +1822,8 @@ describe('event duplication', () => {
       start: '2026-09-01T18:00', timezone: '+0800',
       lect: { _type: 'event', kiosk_title: 'Welcome' },
     });
+    // A copy of an archived event must be editable.
+    expect(Object.keys(posts[0].lect as object)).toEqual(['_type', 'kiosk_title']);
   });
 
   it('duplicates the event with all guests, re-pointing lists and cloning guests server-side', async () => {
@@ -4364,7 +4367,7 @@ describe('RSVP EDM sending (guest-list controls)', () => {
       if (url.pathname === '/__cms/pages' && url.searchParams.get('page_type') === 'email_quality') return Response.json({ pages: [{ id: 90, page_type: 'email_quality', name: email, lect: { email, status } }], total: 1 });
       return base(input, init);
     }));
-    const response = await plugin.fetch(request('/__plugin/admin/rsvp/8/send-edm?quality=good', { method: 'POST', headers: { 'x-plugin-secret': 'shared-secret' } }), env({ CMS_URL: 'https://cms.test', PLUGIN_SECRET: 'shared-secret', EMAIL, EMAIL_FROM: 'noreply@example.com' }));
+    const response = await plugin.fetch(request('/__plugin/admin/rsvp/8/send-edm?quality=good', { method: 'POST', headers: { 'x-plugin-secret': 'shared-secret' }, body: new URLSearchParams({ guest_ids: '55' }) }), env({ CMS_URL: 'https://cms.test', PLUGIN_SECRET: 'shared-secret', EMAIL, EMAIL_FROM: 'noreply@example.com' }));
     expect(response.status).toBe(302); expect(EMAIL.send).toHaveBeenCalledTimes(sends);
   });
 
@@ -4375,12 +4378,164 @@ describe('RSVP EDM sending (guest-list controls)', () => {
     const response = await plugin.fetch(request('/__plugin/admin/rsvp/8/send-edm?quality=good', {
       method: 'POST',
       headers: { 'x-plugin-secret': 'shared-secret' },
+      body: new URLSearchParams({ guest_ids: '55' }),
     }), env({ CMS_URL: 'https://cms.test', PLUGIN_SECRET: 'shared-secret', EMAIL, EMAIL_FROM: 'noreply@example.com' }));
 
     expect(response.status).toBe(302);
     expect(captured.published).toEqual([[7, 8, 50, 55]]);
     expect(response.headers.get('location')).toContain('/admin/plugins/events/rsvp/8?flash=');
     expect(EMAIL.send).toHaveBeenCalledTimes(1); // the one good guest
+  });
+
+  it('gives auto-send the guest ids and script it needs on the guest list page', async () => {
+    vi.stubGlobal('fetch', rsvpEdmFetch());
+    const html = await renderedText(await plugin.fetch(request('/__plugin/admin/rsvp/8', {
+      headers: { 'x-plugin-secret': 'shared-secret' },
+    }), env({ CMS_URL: 'https://cms.test', PLUGIN_SECRET: 'shared-secret' })));
+    expect(html).toContain('data-guest-row="55"');
+    expect(html).toContain('data-table-filter="guests"');
+    expect(html.match(/<form[^>]*data-auto-send-form/g)).toHaveLength(2);
+    expect(html).toContain('/admin/plugins/events/assets/auto-send.js');
+  });
+
+  it('auto-sends only to the guests shown and refuses when the page does not say which', async () => {
+    const guests = [55, 56, 57].map((id) => ({
+      id, page_type: 'guest', page_id: 8, name: `Guest ${id}`, lect: { email: `g${id}@example.com`, _pointers: { mail_list: '8' } },
+    }));
+    const base = rsvpEdmFetch();
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/__cms/pages' && url.searchParams.get('page_type') === 'guest') return Response.json({ pages: guests, total: 3 });
+      if (init?.method === 'PUT') return Response.json({ page: { id: 1 } });
+      return base(input, init);
+    }));
+    const EMAIL = { send: vi.fn(async (_message: Record<string, unknown>) => {}) };
+    const bindings = env({ CMS_URL: 'https://cms.test', PLUGIN_SECRET: 'shared-secret', EMAIL, EMAIL_FROM: 'noreply@example.com' });
+    const send = (body?: URLSearchParams) => plugin.fetch(request('/__plugin/admin/rsvp/8/send-edm?quality=good', {
+      method: 'POST', headers: { 'x-plugin-secret': 'shared-secret' }, body,
+    }), bindings);
+
+    for (const body of [undefined, new URLSearchParams({ guest_ids: '' })]) {
+      expect(decodeURIComponent((await send(body)).headers.get('location') ?? '')).toContain('Nothing was sent');
+    }
+    expect(EMAIL.send).not.toHaveBeenCalled();
+
+    // 999 is not on this list.
+    await send(new URLSearchParams({ guest_ids: '56,999' }));
+    expect(EMAIL.send.mock.calls.map(([message]) => message.to)).toEqual(['g56@example.com']);
+  });
+
+  const attachmentBlocks = { _blocks: [{ _type: 'edm-attachments', attachment: [
+    { _weight: 1, file: '/media/files/map.png', name: 'Map.png' },
+    { _weight: 0, file: '/media/files/a1b2.pdf', name: 'Programme' },
+    { _weight: 2, file: '', name: 'Empty row' },
+  ] }] };
+
+  it('attaches the EDM files in order, adding a missing extension', async () => {
+    const base = rsvpEdmFetch({}, false, {}, attachmentBlocks);
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/media/files/a1b2.pdf') return new Response('%PDF', { headers: { 'content-type': 'application/pdf' } });
+      if (url.pathname === '/media/files/map.png') return new Response('PNG', { headers: { 'content-type': 'image/png' } });
+      return base(input, init);
+    }));
+    const EMAIL = { send: vi.fn(async (_message: Record<string, unknown>) => {}) };
+    await plugin.fetch(request('/__plugin/admin/rsvp/8/guests/55/send', {
+      method: 'POST', headers: { 'x-plugin-secret': 'shared-secret' },
+    }), env({ CMS_URL: 'https://cms.test', PLUGIN_SECRET: 'shared-secret', EMAIL, EMAIL_FROM: 'noreply@example.com' }));
+
+    const message = EMAIL.send.mock.calls[0][0];
+    const attachments = message.attachments as Array<{ filename: string; type: string; disposition: string; content: ArrayBuffer }>;
+    expect(attachments.map(({ content, ...file }) => ({ ...file, text: new TextDecoder().decode(content) }))).toEqual([
+      { filename: 'Programme.pdf', type: 'application/pdf', disposition: 'attachment', text: '%PDF' },
+      { filename: 'Map.png', type: 'image/png', disposition: 'attachment', text: 'PNG' },
+    ]);
+    expect(message).not.toHaveProperty('attachmentFiles');
+  });
+
+  it.each([
+    ['missing', '/media/files/gone.pdf', 'could not be loaded (404)'],
+    ['hosted elsewhere', 'https://other.test/a.pdf', 'must be a file uploaded to the CMS'],
+  ])('sends nothing when an attachment is %s', async (_case, file, error) => {
+    const fetcher = rsvpEdmFetch({}, false, {}, { _blocks: [{ _type: 'edm-attachments', attachment: [{ file, name: 'A' }] }] });
+    vi.stubGlobal('fetch', fetcher);
+    const EMAIL = { send: vi.fn(async () => {}) };
+    const sendBatch = vi.fn(async () => undefined);
+    const bindings = env({ CMS_URL: 'https://cms.test', PLUGIN_SECRET: 'shared-secret', EMAIL, EMAIL_FROM: 'noreply@example.com' });
+    const post = (path: string, body: Record<string, string>, target = bindings) => plugin.fetch(request(path, {
+      method: 'POST', headers: { 'x-plugin-secret': 'shared-secret' }, body: new URLSearchParams(body),
+    }), target);
+
+    for (const path of ['/__plugin/admin/rsvp/8/guests/55/send', '/__plugin/admin/rsvp/8/send-edm?quality=good']) {
+      const response = await post(path, { guest_ids: '55' });
+      expect(decodeURIComponent(response.headers.get('location') ?? '')).toContain(error);
+    }
+    expect(await renderedText(await post('/__plugin/admin/edm/50/send-test', { recipient: 'me@example.com' }))).toContain(error);
+    const queued = await post('/__plugin/admin/edm/50/send-list', { list_id: '8' }, env({ ...bindings, MAIL_QUEUE: { sendBatch } }));
+    expect(await renderedText(queued)).toContain(error);
+    expect(EMAIL.send).not.toHaveBeenCalled();
+    expect(sendBatch).not.toHaveBeenCalled();
+    expect(fetcher.mock.calls.some(([input]) => String(input).startsWith('https://other.test'))).toBe(false);
+  });
+
+  it('queues attachment references rather than file contents', async () => {
+    const base = rsvpEdmFetch({}, false, {}, attachmentBlocks);
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => (
+      new URL(String(input)).pathname.startsWith('/media/') ? new Response('x') : base(input, init))));
+    const sendBatch = vi.fn(async (_messages: Array<{ body: Record<string, unknown> }>) => undefined);
+    await plugin.fetch(request('/__plugin/admin/edm/50/send-list', {
+      method: 'POST', headers: { 'x-plugin-secret': 'shared-secret' }, body: new URLSearchParams({ list_id: '8' }),
+    }), env({ CMS_URL: 'https://cms.test', PLUGIN_SECRET: 'shared-secret', MAIL_QUEUE: { sendBatch } }));
+    const { body } = sendBatch.mock.calls[0][0][0];
+    expect(body).not.toHaveProperty('attachments');
+    expect(body.attachmentFiles).toEqual([
+      { filename: 'Programme.pdf', url: '/media/files/a1b2.pdf' }, { filename: 'Map.png', url: '/media/files/map.png' },
+    ]);
+  });
+
+  async function previewHtml(guestLect: Record<string, unknown>, edmLect: Record<string, unknown>) {
+    vi.stubGlobal('fetch', rsvpEdmFetch({}, false, guestLect, edmLect));
+    const response = await plugin.fetch(request('/__plugin/admin/rsvp/8/guests/55/preview', {
+      method: 'POST', headers: { 'x-plugin-secret': 'shared-secret' },
+    }), env({ CMS_URL: 'https://cms.test', PLUGIN_SECRET: 'shared-secret', PUBLIC_BASE_URL: 'https://rsvp.eventuai.com' }));
+    return renderedText(response);
+  }
+
+  it('renders Accept and Decline buttons for a quick-confirm EDM', async () => {
+    const html = await previewHtml({}, {
+      quick_confirm: 'yes', rsvp_form_button: { en: 'Count me in' }, rsvp_form_decline_button: { en: 'Cannot come' },
+    });
+    expect(html).not.toContain('RSVP now');
+    expect(html).toMatch(/href="https:\/\/rsvp\.eventuai\.com\/rsvp\/7\/8\/55\/[0-9a-f]+\?edm=50"[^>]*>Count me in</);
+    expect(html).toMatch(/href="[^"]+\?edm=50&amp;decline=true"[^>]*>Cannot come</);
+    expect(await previewHtml({}, { quick_confirm: 'yes', rsvp_button: { en: '' } })).not.toContain('decline=true');
+  });
+
+  it('gives queued blasts a per-guest decline link and leaves the editor preview link intact', async () => {
+    vi.stubGlobal('fetch', rsvpEdmFetch({}, false, {}, { quick_confirm: 'yes' }));
+    const sendBatch = vi.fn(async (_messages: Array<{ body: Record<string, unknown> }>) => undefined);
+    const bindings = env({
+      CMS_URL: 'https://cms.test', PLUGIN_SECRET: 'shared-secret', PUBLIC_BASE_URL: 'https://rsvp.eventuai.com', MAIL_QUEUE: { sendBatch },
+    });
+    const headers = { 'x-plugin-secret': 'shared-secret' };
+    await plugin.fetch(request('/__plugin/admin/edm/50/send-list', { method: 'POST', headers, body: new URLSearchParams({ list_id: '8' }) }), bindings);
+    const html = String(sendBatch.mock.calls[0][0][0].body.html);
+    expect(html).toMatch(/href="https:\/\/rsvp\.eventuai\.com\/rsvp\/7\/8\/55\/[0-9a-f]+\?edm=50&(amp;)?decline=true"/);
+    expect(html).not.toContain('__edm_rsvp_url__');
+
+    const preview = await renderedText(await plugin.fetch(request('/__plugin/admin/edm/50/preview', { headers }), bindings));
+    expect(preview).toContain('>Decline<');
+    expect(preview).not.toContain('decline=true');
+  });
+
+  it.each([
+    [{ prefix: 'mr' }, 'Mr.|先生|先生'],
+    [{ prefix: 'Ms.', prefer_language: 'zh-hant' }, '女士|女士|女士'],
+    [{ prefix: 'Sir' }, 'Sir|Sir|Sir'],
+    [{}, '||'],
+  ])('translates the salutation for %j', async (guestLect, expected) => {
+    const body = '<p>[{{salutation}}|{{zh_hant_salutation}}|{{zh_hans_salutation}}]</p>';
+    expect(await previewHtml(guestLect, { body: { mis: body, en: body, 'zh-hant': body } })).toContain(`[${expected}]`);
   });
 
   it('previews a guest EDM by compiling MJML before replacing legacy placeholders', async () => {
@@ -4607,7 +4762,7 @@ describe('RSVP EDM sending (guest-list controls)', () => {
           'x-plugin-secret': 'shared-secret',
           'x-cms-user': JSON.stringify({ id: 42, email: 'a@b.c', name: 'Admin', role: 'admin', pii_reveal: true }),
         },
-        body: mode === 'queue' ? new URLSearchParams({ list_id: '8', batch_id: batchId }) : undefined,
+        body: new URLSearchParams(mode === 'queue' ? { list_id: '8', batch_id: batchId } : { guest_ids: '55' }),
       },
     ), bindings);
 

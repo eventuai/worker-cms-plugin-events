@@ -54,6 +54,7 @@
   ],
   "assets": [
     { "path": "/assets/copy-rsvp-link.js", "label": "Copy a guest RSVP link" },
+    { "path": "/assets/auto-send.js", "label": "Limit auto-send to the guests shown" },
     { "path": "/assets/event-new.js", "label": "New event auto slug" },
     { "path": "/assets/editor-scroll.js", "label": "Plugin editor scroll restoration" },
     { "path": "/assets/all-guests-embedded.js", "label": "Progressive all-guests table rendering" },
@@ -175,7 +176,7 @@
       "button": ["label", "url"],
       "table": ["title:richtext/md", "@first_column_width", { "row": ["name:richtext/md", "description:richtext/md"] }],
       "spacer": ["@lines"],
-      "edm-attachments": [{ "attachment": ["@file:picture", "@name"] }],
+      "edm-attachments": [{ "attachment": ["@file:file", "@name"] }],
       "edm-unsubscribe": [],
       "rsvp-location": ["name", "address_1", "address_2", "address_3", "city", "state", "country"],
       "rsvp-date-time": ["date_text", "time", "timezone"],

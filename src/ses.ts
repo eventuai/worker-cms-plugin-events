@@ -11,6 +11,7 @@
 // TENANTS record's `vars` — tenantClientEnv() spreads them over the env
 // before the queue consumer delivers.
 
+import { Buffer } from 'node:buffer';
 import type { OutboundEmail } from './edm';
 
 export interface SesEnv {
@@ -50,6 +51,15 @@ export async function sendViaSes(env: SesEnv, email: OutboundEmail): Promise<voi
           Html: { Data: email.html, Charset: 'UTF-8' },
           Text: { Data: email.text, Charset: 'UTF-8' },
         },
+        ...(email.attachments?.length ? {
+          Attachments: email.attachments.map((file) => ({
+            FileName: file.filename,
+            ContentType: file.type,
+            ContentDisposition: 'ATTACHMENT',
+            ContentTransferEncoding: 'BASE64',
+            RawContent: Buffer.from(file.content).toString('base64'),
+          })),
+        } : {}),
       },
     },
     ...(env.AWS_SES_CONFIGURATION_SET ? { ConfigurationSetName: env.AWS_SES_CONFIGURATION_SET } : {}),

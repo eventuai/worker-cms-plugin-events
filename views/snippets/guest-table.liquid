@@ -27,7 +27,7 @@
     </tr></thead>
     <tbody class="divide-y divide-gray-100">
       {% for guest in guests %}
-        <tr data-table-filter-row data-guest-row data-filter-search="{{ guest.searchText }}" data-filter-status="{{ guest.status }}" data-filter-color="{{ guest.color_tag }}"{% if reorderAction != blank %} data-id="{{ guest.id }}"{% endif %}>
+        <tr data-table-filter-row data-guest-row{% if hasEdm %}="{{ guest.id }}"{% endif %} data-filter-search="{{ guest.searchText }}" data-filter-status="{{ guest.status }}" data-filter-color="{{ guest.color_tag }}"{% if reorderAction != blank %} data-id="{{ guest.id }}"{% endif %}>
           {% if reorderAction != blank %}<td class="px-4 py-3 text-gray-400" data-reorder-handle title="{{ "events.views.guest_table.drag_to_reorder" | t }}" style="cursor:grab"><svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" d="M9 5h.01M9 12h.01M9 19h.01M15 5h.01M15 12h.01M15 19h.01" /></svg></td>{% endif %}
           <td class="px-6 py-3 text-sm text-gray-700 max-w-[200px] lg:max-w-[400px] no-wrap">
             <div class="flex min-w-0 items-center gap-2">
@@ -133,4 +133,5 @@
   </table>
 </div>
 
-{% if hasEdm %}<script src="/admin/plugins/events/assets/copy-rsvp-link.js" defer></script>{% endif %}
+{% if hasEdm %}<script src="/admin/plugins/events/assets/copy-rsvp-link.js" defer></script>
+<script src="/admin/plugins/events/assets/auto-send.js" defer></script>{% endif %}

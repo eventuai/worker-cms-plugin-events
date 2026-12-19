@@ -10,5 +10,10 @@
 {% endcase %}
 {% endfor %}
 {% if rsvpUrl != blank and rsvp_button != blank %}
+{% if quickConfirm %}
+    <mj-button href="{{ rsvpUrl }}">{{ acceptLabel }}</mj-button>
+    <mj-button href="{{ declineUrl }}" background-color="#FFFFFF" color="#000000">{{ declineLabel }}</mj-button>
+{% else %}
     <mj-button href="{{ rsvpUrl }}">{{ rsvp_button }}</mj-button>
+{% endif %}
 {% endif %}

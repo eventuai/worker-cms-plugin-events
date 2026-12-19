@@ -38,6 +38,7 @@ import {
   type GuestListSummary,
 } from './cms';
 import { signPayload, verifyPayload } from './crypto';
+import type { AttachmentCache } from './edm-attachments';
 import { deliverQueuedEmail, dispatchDueMailLists, emailSendRate, handleEdmAdmin, handleEdmEditView, type EdmEnv, type EmailDelivery } from './edm';
 import { handleLabelsAdmin } from './labels';
 import { archivedEventImmutable, cmsUserId, eventAdminAccessForRequest, forbidden, type EventAdminAccess } from './permissions';
@@ -254,6 +255,7 @@ export default {
 
   async queue(batch: MessageBatch<EmailDelivery>, env: PluginEnv): Promise<void> {
     const rates = new Map<string, number | null>();
+    const attachments: AttachmentCache = new Map();
     for (const message of batch.messages) {
       // Re-scope each delivery to its tenant so per-tenant vars (EMAIL_FROM,
       // …) apply. Legacy messages without a tenantId use the sole tenant.
@@ -279,7 +281,7 @@ export default {
         continue;
       }
       try {
-        await deliverQueuedEmail(deliveryEnv, message.body, rate);
+        await deliverQueuedEmail(deliveryEnv, message.body, rate, attachments);
       } catch {
         console.error('[events-suite] queued email failed', { messageId: message.id, edmId: message.body.edmId });
         message.retry();
@@ -731,6 +733,8 @@ async function duplicateEvent(request: Request, cms: CmsClient, eventId: number,
     note: `Duplicate event (${scope})`,
   });
 
+  // A copy of an archived event starts active; its archive state stays behind.
+  const { archived, archiving, archived_at, ...lect } = event.lect;
   // The event's native date columns and full lect (sessions, kiosk settings, …)
   // ride along so the copy is a faithful starting point the admin can edit.
   const copy = await cms.create({
@@ -742,7 +746,7 @@ async function duplicateEvent(request: Request, cms: CmsClient, eventId: number,
     start: event.start,
     end: event.end,
     timezone: event.timezone,
-    lect: { ...event.lect },
+    lect,
   });
 
   if (scope === 'event') {
