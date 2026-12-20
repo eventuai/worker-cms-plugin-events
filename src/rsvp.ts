@@ -1267,7 +1267,7 @@ function firstItemValue(list: Array<Record<string, unknown>>, key: string): stri
  * Maps a contact page's lect onto the guest fields the events suite stores,
  * using the contact eDM preference, with personal → work → general → assistant fallback.
  */
-export function contactToGuestFields(contact: CmsPage): ContactFields {
+export function contactToGuestFields(contact: Pick<CmsPage, 'lect'>): ContactFields {
   const lect = contact.lect;
   const position = items(lect, 'position');
   const work = position[0] ?? {};
@@ -1369,7 +1369,10 @@ async function listContactsBrowser(
   if (!context) return new Response('not found', { status: 404 });
   const q = (url.searchParams.get('q') ?? '').trim();
   const [{ pages: contacts }, membership] = await Promise.all([
-    cms.list('contact', { q: q || undefined, limit: 100 }),
+    // Contact emails are encrypted; only the CMS's advanced search can match them.
+    q && canRevealPii
+      ? cms.searchPages({ page_type: 'contact', criteria: [{ term: q }], limit: 100 })
+      : cms.list('contact', { q: q || undefined, limit: 100 }),
     listMembership(cms, listId),
   ]);
 

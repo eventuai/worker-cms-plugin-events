@@ -641,6 +641,8 @@ function eventHistoryEntry(event: CmsPage, row: ArchiveRow): Record<string, unkn
     group_rsvp: attr(guest.lect, 'plus_guests') || '0',
     remark,
     _ref: guest.uuid,
+    // <guest list>/<guest>: the contacts plugin links its event history to it.
+    _guest: `${pointer(guest.lect, 'mail_list') || guest.page_id}/${guest.id}`,
   };
 }
 

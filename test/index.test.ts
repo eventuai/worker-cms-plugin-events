@@ -5603,6 +5603,12 @@ describe('add/remove guests from contacts', () => {
     lect: { email: 'ada@example.com', _pointers: { mail_list: '8', contact: '70' } },
   };
 
+  function matching(term: string, seesEmails: boolean) {
+    const pages = [CONTACT_ADA, CONTACT_ALAN].filter((page) => JSON.stringify(seesEmails ? page : { ...page, lect: { ...page.lect, email: [] } })
+      .toLowerCase().includes(term.toLowerCase()));
+    return { pages, total: pages.length };
+  }
+
   function contactsCms() {
     const batches: Array<Record<string, unknown>> = [];
     const deletes: number[] = [];
@@ -5610,10 +5616,16 @@ describe('add/remove guests from contacts', () => {
       const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input : input.url);
       if (url.pathname === '/__cms/pages' && (!init?.method || init.method === 'GET')) {
         const type = url.searchParams.get('page_type');
-        if (type === 'contact') return Response.json({ pages: [CONTACT_ADA, CONTACT_ALAN], total: 2 });
+        // Like the host: the list's `q` cannot see inside encrypted emails, advanced search can.
+        if (type === 'contact') return Response.json(matching(url.searchParams.get('q') ?? '', false));
         if (type === 'mail_list') return Response.json({ pages: [LIST], total: 1 });
         if (type === 'guest') return Response.json({ pages: [GUEST_ADA], total: 1 });
         return Response.json({ pages: [], total: 0 });
+      }
+      if (url.pathname === '/__cms/pages/search') {
+        const body = JSON.parse(String(init?.body)) as { page_type: string; criteria: Array<{ term: string }> };
+        expect(body.page_type).toBe('contact');
+        return Response.json(matching(body.criteria[0].term, true));
       }
       if (url.pathname === '/__cms/pages/batch' && init?.method === 'POST') {
         const body = JSON.parse(String(init.body)) as Record<string, unknown>;
@@ -5679,6 +5691,19 @@ describe('add/remove guests from contacts', () => {
     expect(html).toContain('>yes</span>');
     expect(html).toContain('action="/admin/plugins/events/rsvp/8/contacts/add"');
     expect(html).toContain('formaction="/admin/plugins/events/rsvp/8/contacts/remove"');
+  });
+
+  it('finds contacts by email only for people who may see emails', async () => {
+    contactsCms();
+    const search = async (q: string, reveal: boolean) => {
+      const response = await plugin.fetch(request(`/__plugin/admin/rsvp/8/contacts?json=1&q=${encodeURIComponent(q)}`, {
+        headers: { 'x-plugin-secret': 'shared-secret', 'x-cms-user': JSON.stringify({ role: 'admin', pii_reveal: reveal }) },
+      }), env({ CMS_URL: 'https://cms.test', PLUGIN_SECRET: 'shared-secret' }));
+      return (await response.json() as { data: { rows: Array<{ name: string }> } }).data.rows.map((row) => row.name);
+    };
+    expect(await search('alan@example.com', true)).toEqual(['Alan Turing']);
+    expect(await search('alan@example.com', false)).toEqual([]);
+    expect(await search('turing', false)).toEqual(['Alan Turing']);
   });
 
   it('adds selected contacts as linked guests, skipping ones already on the list', async () => {

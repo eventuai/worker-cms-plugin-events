@@ -432,7 +432,7 @@ describe('archive apply', () => {
     // Linked contact 300 gets guest 1's activity (status, check-in, list name).
     expect(updateLect(300).event_history).toMatchObject([{
       event_name: 'Gala', date: '2026-05-01', rsvp: 'confirmed', group_rsvp: '1',
-      remark: 'List: VIP · checked in · 1 RSVP response(s)', _ref: 'uuid-1',
+      remark: 'List: VIP · checked in · 1 RSVP response(s)', _ref: 'uuid-1', _guest: '200/1',
     }]);
 
     // Likely-duplicate contact 301 collects BOTH copies of Grace in one update.
