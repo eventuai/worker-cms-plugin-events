@@ -28,6 +28,8 @@ import {
   attr,
   chargeCreditAction,
   checkins,
+  isHiddenPerson,
+  SHOW_PEOPLE,
   items,
   listByEvent,
   localized,
@@ -269,6 +271,16 @@ async function buildArchivePlan(cms: CmsClient, eventId: number): Promise<Archiv
   return { rows, contacts, readRequests };
 }
 
+/** Hidden people all look like one person: merging would mix up guests' histories, or duplicate contacts. */
+function hasHiddenGuests(plan: ArchivePlan): boolean {
+  const pending = plan.rows.filter((row) => row.category !== 'merged');
+  return pending.length > 0 && (pending.some((row) => isHiddenPerson(row.guest)) || [...plan.contacts.byId.values()].some(isHiddenPerson));
+}
+
+class HiddenGuestsError extends Error {}
+
+const HIDDEN_GUESTS = 'Nothing was merged: the CMS hides names and emails of guests or contacts from the Events plugin, so guests cannot be matched to contacts. You can still archive the event without merging. ' + SHOW_PEOPLE;
+
 // ── Preview ───────────────────────────────────────────────────────────────────
 
 /** Rows rendered per preview section; the rest collapse into a "+N more" line. */
@@ -282,6 +294,7 @@ export async function archiveReview(cms: CmsClient, views: Fetcher, eventId: num
   }
 
   const plan = await buildArchivePlan(cms, eventId);
+  const hidden = hasHiddenGuests(plan);
   const byCategory = (category: ArchiveCategory) => plan.rows.filter((row) => row.category === category);
   // Duplicate identity is independent of archive progress: after a successful
   // run a row can be both a duplicated guest and already merged.
@@ -322,7 +335,8 @@ export async function archiveReview(cms: CmsClient, views: Fetcher, eventId: num
     guestTotal: plan.rows.length,
     pendingTotal: plan.rows.length - merged.length,
     contactsCapped: plan.contacts.capped,
-    tiles: [
+    hidden,
+    tiles: hidden ? [] : [
       { label: 'All guests', value: plan.rows.length },
       { label: 'Duplicated guests', value: duplicates.length },
       { label: 'Duplicated contacts', value: linked.length },
@@ -330,7 +344,7 @@ export async function archiveReview(cms: CmsClient, views: Fetcher, eventId: num
       { label: 'New contacts', value: fresh.length },
       ...(merged.length ? [{ label: 'Already merged', value: merged.length }] : []),
     ],
-    sections: [
+    sections: hidden ? [] : [
       section('duplicates', 'Duplicated guests', 'The same person appears more than once on this event — every copy\'s activity merges into one contact.', duplicates, (row) => row.duplicateDetail),
       section('linked', 'Duplicated contacts (contact ID matched)', 'Guests linked to a contact record — event activity is added to that contact.', linked),
       section('likely', 'Likely duplicated contacts', 'Not linked, but a contact shares the guest\'s email or exact name — activity merges into the matched contact.', likely),
@@ -389,11 +403,14 @@ export async function archiveEvent(request: Request, cms: CmsClient, views: Fetc
     return redirect(withFlash(`${ADMIN_BASE}/events?archived=1`, `Event “${event.name}” archived`));
   }
 
+  let plan: ArchivePlan | undefined;
   if (!isArchiving(event.lect)) {
+    plan = await buildArchivePlan(cms, eventId);
+    if (hasHiddenGuests(plan)) return errorPanel(views, HIDDEN_GUESTS, jsonOnly);
     await chargeCreditAction(cms, 'archive_event', 1, { entityType: 'event', entityId: eventId, note: 'Archive event (merge into contacts)' });
     await cms.update(eventId, { lect: { archiving: 'yes', archiving_at: new Date().toISOString() } });
   }
-  return runArchivePass(cms, views, event, jsonOnly);
+  return runArchivePass(cms, views, event, jsonOnly, plan);
 }
 
 /** POST /events/:id/archive/continue — next pass of a running apply. */
@@ -422,14 +439,18 @@ export async function stopEventArchive(cms: CmsClient, eventId: number): Promise
   return redirect(withFlash(`${ADMIN_BASE}/events/${eventId}`, 'Archiving stopped — progress made so far is kept; open Archive again to continue.'));
 }
 
-async function runArchivePass(cms: CmsClient, views: Fetcher, event: CmsPage, jsonOnly: boolean): Promise<Response> {
+async function runArchivePass(cms: CmsClient, views: Fetcher, event: CmsPage, jsonOnly: boolean, plan?: ArchivePlan): Promise<Response> {
   const eventId = event.id;
   const eventName = event.name;
   const pass = new ArchivePass();
   let done: boolean;
   try {
-    done = await archivePass(cms, event, pass);
+    done = await archivePass(cms, event, pass, plan ?? await buildArchivePlan(cms, eventId));
   } catch (error) {
+    if (error instanceof HiddenGuestsError) {
+      await cms.update(eventId, { lect: { archiving: '', archiving_at: '' } });
+      return errorPanel(views, HIDDEN_GUESTS, jsonOnly);
+    }
     if (error instanceof CmsApiError && error.code === 'forbidden_page_type') {
       return errorPanel(
         views,
@@ -457,8 +478,8 @@ async function runArchivePass(cms: CmsClient, views: Fetcher, event: CmsPage, js
 }
 
 /** One bounded pass. Returns true when nothing is left to do. */
-async function archivePass(cms: CmsClient, event: CmsPage, pass: ArchivePass): Promise<boolean> {
-  const plan = await buildArchivePlan(cms, event.id);
+async function archivePass(cms: CmsClient, event: CmsPage, pass: ArchivePass, plan: ArchivePlan): Promise<boolean> {
+  if (hasHiddenGuests(plan)) throw new HiddenGuestsError();
   pass.spend(plan.readRequests);
 
   // Contacts resolved for a match key — seeded from already-merged guests so

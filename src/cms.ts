@@ -37,6 +37,26 @@ import { plusGuestDetails } from './plus-guests';
 /** Manifest id — must equal MANIFEST.id and the CMS-registered plugin id. */
 export const PLUGIN_ID = 'events';
 
+/**
+ * What the CMS sends in place of a name, email or phone it hides from plugins.
+ * Every hidden value reads the same, so it must never be compared, copied into
+ * another record or used as an address.
+ */
+const HIDDEN = '***';
+
+/** Whether a value is, or was built from, one the CMS hid. */
+export function isHiddenValue(value: string): boolean {
+  return value.includes(HIDDEN);
+}
+
+/** Whether the CMS hid this person's name or email from the plugin. */
+export function isHiddenPerson(page: BaseCmsPage): boolean {
+  return page.name === HIDDEN || attr(page.lect, 'name') === HIDDEN || attr(page.lect, 'email') === HIDDEN;
+}
+
+/** How to get names and emails shown. The CMS checks both the plugin's approval and the user. */
+export const SHOW_PEOPLE = 'An administrator can allow it under Plugins → Page types, and you need permission to reveal personal data.';
+
 /** Native CMS admin endpoint used by drag-sort tables to persist page weights in one request. */
 export const CMS_BATCH_WEIGHT_ACTION = '/admin/pages/batch-weight';
 
@@ -141,6 +161,7 @@ export class CmsClient extends BaseCmsClient {
   /** The base `call`/`json` are private, so duplicateChildren keeps its own copy of the link config. */
   private readonly link: { base: string; secret: string };
   private actingUserId: string | null = null;
+  private actingToken: string | null = null;
 
   constructor(env: CmsClientEnv) {
     super({
@@ -161,8 +182,11 @@ export class CmsClient extends BaseCmsClient {
    * charged to them. Flows with no user (public RSVP, kiosk) stay unset and
    * uncharged.
    */
-  actAs(userId: string | number | null | undefined): this {
+  actAs(userId: string | number | null | undefined, token: string | null = null): this {
     this.actingUserId = userId === null || userId === undefined || userId === '' ? null : String(userId);
+    // The host's signed proof of that user. The CMS lets a search match fields
+    // labelled as PII only when it names someone who may see them.
+    this.actingToken = this.actingUserId === null ? null : token;
     return withCredits(this);
   }
 
@@ -244,7 +268,7 @@ export class CmsClient extends BaseCmsClient {
   /** One page annotated with its current CMS publish state. */
   async getWithLiveStatus(id: number): Promise<CmsPage> {
     const path = `/pages/${id}?include_live_status=1`;
-    const response = await globalThis.fetch(`${this.link.base}/__cms${path}`, { headers: this.linkHeaders() });
+    const response = await globalThis.fetch(`${this.link.base}/__cms${path}`, { redirect: 'manual', headers: this.linkHeaders() });
     if (!response.ok) {
       const code = await response.text().then((text) => text.trim().slice(0, 160) || 'error').catch(() => 'error');
       throw new CmsApiError(response.status, code, 'GET', path);
@@ -282,7 +306,7 @@ export class CmsClient extends BaseCmsClient {
     if (!wantCount) params.set('count', '0');
 
     const path = `/pages?${params}`;
-    const response = await globalThis.fetch(`${this.link.base}/__cms${path}`, { headers: this.linkHeaders() });
+    const response = await globalThis.fetch(`${this.link.base}/__cms${path}`, { redirect: 'manual', headers: this.linkHeaders() });
     if (!response.ok) {
       const text = await response.text().catch(() => '');
       let code = 'error';
@@ -300,12 +324,14 @@ export class CmsClient extends BaseCmsClient {
   }
 
   private withActingUser(init?: RequestInit): RequestInit {
-    if (!this.actingUserId) return init ?? {};
+    // Every call carries the plugin secret, so a redirect is never followed.
+    if (!this.actingUserId) return { ...init, redirect: 'manual' };
     const headers = new Headers(init?.headers);
     headers.set('x-acting-user-id', this.actingUserId);
+    if (this.actingToken) headers.set('x-acting-user-token', this.actingToken);
     // Plain object (not a Headers instance) so callers and tests that inspect
     // init.headers by key keep working.
-    return { ...init, headers: Object.fromEntries(headers.entries()) };
+    return { ...init, redirect: 'manual', headers: Object.fromEntries(headers.entries()) };
   }
 
   /** Auth + attribution headers for this class's own raw /__cms fetches. */
@@ -314,6 +340,7 @@ export class CmsClient extends BaseCmsClient {
       'x-plugin-secret': this.link.secret,
       'x-plugin-id': PLUGIN_ID,
       ...(this.actingUserId ? { 'x-acting-user-id': this.actingUserId } : {}),
+      ...(this.actingToken ? { 'x-acting-user-token': this.actingToken } : {}),
       ...extra,
     };
   }
@@ -330,6 +357,7 @@ export class CmsClient extends BaseCmsClient {
     if (opts.pageId !== undefined) params.set('page_id', String(opts.pageId));
     const query = params.size ? `?${params}` : '';
     const response = await globalThis.fetch(`${this.link.base}/__cms/limits${query}`, {
+      redirect: 'manual',
       headers: this.linkHeaders(),
     });
     if (!response.ok) {
@@ -349,6 +377,7 @@ export class CmsClient extends BaseCmsClient {
   async ingestSubmissions(): Promise<{ scanned: number; created: number; more: boolean }> {
     const response = await globalThis.fetch(`${this.link.base}/__cms/ingest/submissions`, {
       method: 'POST',
+      redirect: 'manual',
       headers: this.linkHeaders(),
     });
     if (!response.ok) {
@@ -369,6 +398,7 @@ export class CmsClient extends BaseCmsClient {
       const path = '/pages/publish';
       const response = await globalThis.fetch(`${this.link.base}/__cms${path}`, {
         method: 'POST',
+        redirect: 'manual',
         headers: this.linkHeaders({ 'content-type': 'application/json' }),
         body: JSON.stringify({ ids: chunk }),
       });
@@ -401,6 +431,7 @@ export class CmsClient extends BaseCmsClient {
     if (!inputs.length) return [];
     const response = await globalThis.fetch(`${this.link.base}/__cms/pages/batch`, {
       method: 'PATCH',
+      redirect: 'manual',
       headers: this.linkHeaders({ 'content-type': 'application/json' }),
       body: JSON.stringify({
         pages: inputs.map((input) => ({
@@ -443,6 +474,7 @@ export class CmsClient extends BaseCmsClient {
     for (;;) {
       const response = await globalThis.fetch(`${this.link.base}/__cms/pages/duplicate`, {
         method: 'POST',
+        redirect: 'manual',
         headers: this.linkHeaders({ 'content-type': 'application/json' }),
         body: JSON.stringify({
           ...selectorFields(input.source, 'source_'),
@@ -479,6 +511,7 @@ export class CmsClient extends BaseCmsClient {
     for (;;) {
       const response = await globalThis.fetch(`${this.link.base}/__cms/pages/children`, {
         method: 'DELETE',
+        redirect: 'manual',
         headers: this.linkHeaders({ 'content-type': 'application/json' }),
         body: JSON.stringify({ ...selectorFields(selector, ''), page_type: pageType }),
       });
@@ -509,6 +542,7 @@ export class CmsClient extends BaseCmsClient {
     while (requests < maxRequests) {
       const response = await globalThis.fetch(`${this.link.base}/__cms/pages/children`, {
         method: 'DELETE',
+        redirect: 'manual',
         headers: this.linkHeaders({ 'content-type': 'application/json' }),
         body: JSON.stringify({ ...selectorFields(selector, ''), page_type: pageType }),
       });

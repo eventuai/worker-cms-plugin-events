@@ -6,6 +6,10 @@
   "autoTenant": true,
   "tenantVars": ["EMAIL_QUALITY_KEY"],
   "i18n": true,
+  "capabilities": [
+    "publish:trigger",
+    "reveal:guest", "reveal:contact", "reveal:rsvp_registration", "reveal:email_quality"
+  ],
   "hooks": ["create", "submission", "publish", "unpublish", "delete"],
   "autoPublishTypes": ["event", "guest", "mail_list", "edm", "label"],
   "nav": [
@@ -79,6 +83,17 @@
         ]
       },
       "edm": { "drop": ["sender", "reply_to", "bcc"] }
+    },
+    "sensitiveFields": {
+      "guest": {
+        "fields": { "email": { "class": "pii", "search": "exact+ngram", "kind": "email" } }
+      },
+      "mail_preview_list": {
+        "fields": { "user[*].email": { "class": "pii", "search": "exact+ngram", "kind": "email" } }
+      },
+      "rsvp_registration": {
+        "fields": { "email": { "class": "pii", "search": "exact+ngram", "kind": "email" } }
+      }
     },
     "blueprint": {
       "event": [

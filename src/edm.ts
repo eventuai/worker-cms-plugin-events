@@ -3,7 +3,7 @@ import { plusGuestDetails } from './plus-guests';
 import { assistantCcEmails } from './contact-email';
 import { attachmentProblem, edmAttachments, loadAttachments, type AttachmentCache, type AttachmentFile, type EmailAttachment } from './edm-attachments';
 import { salutation } from './salutation';
-import { CmsApiError, CmsClient, attr, blocks, chargeCreditAction, items, localized, pointer, type CmsPage } from './cms';
+import { CmsApiError, CmsClient, attr, blocks, chargeCreditAction, SHOW_PEOPLE, isHiddenPerson, items, localized, pointer, type CmsPage } from './cms';
 import type { QueueProgress } from './edm-queue';
 import { compactCheckinCode, signPayload } from './crypto';
 import { mjmlToHtml } from './mjml';
@@ -858,6 +858,8 @@ async function assignGuestList(request: Request, cms: CmsClient, views: Fetcher,
   return redirect(editorHref(edmId));
 }
 
+export const HIDDEN_RECIPIENTS = `Nothing was sent: the CMS hides guest emails from the Events plugin. ${SHOW_PEOPLE}`;
+
 /** A submitted batch token identifies one send, including a retry of that send. */
 export function edmBatchToken(value: string | null): string | null {
   if (value === null) return crypto.randomUUID();
@@ -881,6 +883,7 @@ async function sendGuestList(request: Request, cms: CmsClient, views: Fetcher, e
   }
   const review = `${ADMIN_BASE}/edm/${edmId}/queue-review?list_id=${listId}&batch_id=${batchId}`;
   const messages = {
+    hidden: HIDDEN_RECIPIENTS,
     retryable: `The queue rejected a chunk. Retry send-list with batch ID ${batchId} to resume from email ${progress.next + 1}.`,
     review: `The last attempt for batch ${batchId} has an unknown outcome. Check ${review} and record a decision before retrying.`,
     busy: `Batch ${batchId} is still running. Check ${review} before retrying.`,
@@ -963,6 +966,7 @@ async function queueGuestList(cms: CmsClient, views: Fetcher, env: EdmEnv, edmId
   const [edm, list] = await Promise.all([cms.get(edmId), cms.get(listId)]);
   if (edm.page_type !== 'edm' || list.page_type !== 'mail_list' || pointer(list.lect, 'edm') !== String(edmId)) return null;
   const guests = await cms.listAll('guest', { parentId: listId });
+  if (guests.some(isHiddenPerson)) return { ...previous, status: 'hidden' };
 
   const eventId = pageId(pointer(edm.lect, 'event')) ?? pageId(edm.page_id);
   const recipients = guests.filter((guest) => {
@@ -1135,6 +1139,7 @@ export async function sendEdmToGuest(
   attachmentCache?: AttachmentCache,
 ): Promise<void> {
   const recipient = attr(guest.lect, 'email');
+  if (isHiddenPerson(guest)) throw new Error(HIDDEN_RECIPIENTS);
   if (!recipient || !isEmail(recipient)) throw new Error('Guest has no valid email address');
   const rsvpUrl = eventId ? await guestRsvpUrl(env, eventId, listId, guest, edm.id) : '';
   const language = attr(guest.lect, 'prefer_language') || undefined;

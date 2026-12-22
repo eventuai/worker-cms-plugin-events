@@ -1,4 +1,4 @@
-import { CmsApiError, type CmsClient, type CmsPage } from './cms';
+import { CmsApiError, SHOW_PEOPLE, isHiddenPerson, type CmsClient, type CmsPage } from './cms';
 
 export const qualityEmail = (value: unknown): string => String(value ?? '').trim().toLowerCase();
 export interface QualityInput { email: string; quality?: string; status?: string; result?: string; free?: string; source?: string; contact_id?: string }
@@ -27,6 +27,10 @@ export interface QualityKeyEnv { EMAIL_QUALITY_KEY?: string }
 export const QUALITY_RECORD_NAME = 'Email quality record';
 export class QualityKeyMissingError extends Error {
   constructor() { super('Set EMAIL_QUALITY_KEY in Admin → Plugins → Edit (Tenant variables) or as a Worker secret (wrangler secret put EMAIL_QUALITY_KEY) so email quality records can be found and saved.'); }
+}
+/** Without this, an address known to be invalid would count as one never checked. */
+export class QualityHiddenError extends Error {
+  constructor() { super(`The CMS hides email quality records from the Events plugin. ${SHOW_PEOPLE}`); }
 }
 const hex = (bytes: ArrayBuffer): string => Array.from(new Uint8Array(bytes), value => value.toString(16).padStart(2, '0')).join('');
 /** Slug for each address, keyed with one imported key. */
@@ -60,6 +64,7 @@ export async function readEmailQuality(cms: Pick<CmsClient, 'request'>, env: Qua
       throw error;
     }
     for (const page of pages) {
+      if (isHiddenPerson(page)) throw new QualityHiddenError();
       const email = qualityEmail(page.lect.email || page.name);
       if (page.page_type !== 'email_quality' || !wantedSet.has(email)) continue;
       if (result.has(email)) throw new Error(`Multiple quality records for ${email}. Resolve them before updating.`);

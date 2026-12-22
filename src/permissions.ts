@@ -45,6 +45,16 @@ export function cmsUserId(request: Request): string | null {
   }
 }
 
+/** The host-signed `acting_token` that proves that user to the CMS, or null. */
+export function actingToken(request: Request): string | null {
+  try {
+    const user = JSON.parse(request.headers.get('x-cms-user') ?? '') as { acting_token?: unknown } | null;
+    return typeof user?.acting_token === 'string' && user.acting_token ? user.acting_token : null;
+  } catch {
+    return null;
+  }
+}
+
 export function eventAdminAccessForRequest(request: Request): EventAdminAccess {
   const roles = cmsUserRoles(request);
   const canRevealPii = allowsPiiReveal(request.headers.get('x-cms-user'));

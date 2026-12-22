@@ -385,6 +385,16 @@ The event guest-list screen supports selecting and deleting multiple lists. It c
 
 EDMs include a localized `sms_text` textarea using the normal CMS save contract and language fallback placeholder. This restores composition only; no SMS provider or sending action is introduced.
 
+## Guest emails are personal data
+
+The manifest labels `guest.email`, `rsvp_registration.email` and `mail_preview_list.user[*].email` in `sensitiveFields`. Phones are deliberately not labelled. For the labelled emails the CMS:
+
+- encrypts them at rest, so it needs `PII_KEYRING`; without it, saving a guest or registration fails;
+- finds guests by email only for a signed-in user with `pii:reveal`. Names and phones stay searchable for everyone with access;
+- removes them from published pages. Public RSVP pages then have no address for the `{{ email }}` and `{{ contact }}` tokens, and the unsubscribe page does not show one.
+
+A CMS that masks contact details sends plugins `***` for names, emails and phones, whether or not they are labelled. Events asks for the real values with the `reveal:guest`, `reveal:contact`, `reveal:rsvp_registration` and `reveal:email_quality` capabilities. An administrator approves each one under Plugins → Page types. A signed-in user also needs `pii:reveal`; scheduled sends have no user and need only the approval. Approve all four: with only some, Events refuses what it cannot match safely. Until then it refuses the actions that would mix people up or send nothing: emailing guests, removing duplicates, converting registrations, adding contacts as guests, merging guests into contacts on archive, and importing rows without a guest ID, guest number, contact ID or Source No. into a list that already has guests.
+
 ## Primary guests and verified email quality
 
 Saved guests have a **Primary guest** action. Search the event's main guests, select one across its guest lists, or clear a manual link. The action rejects other events, self-links, companion chains, dependent guests, archived events and stale selections; RSVP-managed companion relationships remain managed by their response. Activity and RSVP/check-in history are preserved. Search uses paginated CMS matching rather than local name filtering.

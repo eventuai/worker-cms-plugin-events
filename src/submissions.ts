@@ -24,6 +24,8 @@ import {
   CmsClient,
   attr,
   guestSlug,
+  isHiddenPerson,
+  SHOW_PEOPLE,
   items,
   type CmsPage,
 } from './cms';
@@ -429,7 +431,10 @@ export async function convertRegistration(cms: CmsClient, eventId: number, regis
   const guests = await cms.listAll('guest', { pointer: { key: 'mail_list', value: list.id } });
   const email = attr(registration.lect, 'email').trim().toLowerCase();
   const existing = guests.find((guest) => attr(guest.lect, 'registration_ref') === registration.uuid)
-    ?? (email ? guests.find((guest) => attr(guest.lect, 'email').trim().toLowerCase() === email) : undefined);
+    ?? (email && !isHiddenPerson(registration) ? guests.find((guest) => attr(guest.lect, 'email').trim().toLowerCase() === email) : undefined);
+  if (!existing && (isHiddenPerson(registration) || guests.some(isHiddenPerson))) {
+    return redirectBack(eventId, `Not converted: the CMS hides names and emails of registrations or guests from the Events plugin. ${SHOW_PEOPLE}`);
+  }
   const answers = responseAnswers(registration.lect.answers);
   const customAnswers = Object.fromEntries(
     Object.entries(answers).filter(([key]) => key.startsWith('rsvp-custom-')),

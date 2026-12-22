@@ -1,5 +1,5 @@
 import { bulkDeleteGuestLists } from './bulk-guest-lists';
-import { QualityKeyMissingError } from './email-quality-records';
+import { QualityHiddenError, QualityKeyMissingError } from './email-quality-records';
 import { ImportValidationError } from './import-upload';
 import { GuestImportSource, type GuestImportEnv } from './guest-import-source';
 import { latestGuestResponseDate } from './guest-response';
@@ -41,7 +41,7 @@ import { signPayload, verifyPayload } from './crypto';
 import type { AttachmentCache } from './edm-attachments';
 import { deliverQueuedEmail, dispatchDueMailLists, emailSendRate, handleEdmAdmin, handleEdmEditView, type EdmEnv, type EmailDelivery } from './edm';
 import { handleLabelsAdmin } from './labels';
-import { archivedEventImmutable, cmsUserId, eventAdminAccessForRequest, forbidden, type EventAdminAccess } from './permissions';
+import { archivedEventImmutable, actingToken, cmsUserId, eventAdminAccessForRequest, forbidden, type EventAdminAccess } from './permissions';
 import { archiveEvent, archiveReview, continueEventArchive, isArchived, stopEventArchive } from './archive';
 import {
   ensureAdhocGuestList,
@@ -185,7 +185,7 @@ export default {
       if (!access.canEdit) return forbidden();
       let cms: CmsClient;
       try {
-        cms = new CmsClient(env).actAs(cmsUserId(request));
+        cms = new CmsClient(env).actAs(cmsUserId(request), actingToken(request));
       } catch (error) {
         if (error instanceof CmsNotConfiguredError) return new Response('not found', { status: 404 });
         throw error;
@@ -425,7 +425,7 @@ async function handleAdmin(request: Request, env: PluginEnv, url: URL, ctx?: Exe
   try {
     // Attribute all CMS writes in this request to the signed-in admin, so
     // host-side credit costs land on their balance.
-    cms = new CmsClient(env).actAs(cmsUserId(request));
+    cms = new CmsClient(env).actAs(cmsUserId(request), actingToken(request));
   } catch (error) {
     if (error instanceof CmsNotConfiguredError) return errorPanel(env.VIEWS, error.message, true, jsonOnly);
     throw error;
@@ -553,7 +553,7 @@ async function handleAdmin(request: Request, env: PluginEnv, url: URL, ctx?: Exe
         backHref: importAt > 0 ? `/admin/plugins/events/${segments.slice(0, importAt + 1).join('/')}` : '',
       }, wantsJson(url));
     }
-    if (error instanceof QualityKeyMissingError) return errorPanel(env.VIEWS, error.message, false, jsonOnly);
+    if (error instanceof QualityKeyMissingError || error instanceof QualityHiddenError) return errorPanel(env.VIEWS, error.message, false, jsonOnly);
     if (error instanceof CmsApiError) {
       // The host rejects creates that would cross an admin-configured quota
       // (Plugins → Limits) with 409 limit_exceeded. Nothing was written.

@@ -36,7 +36,7 @@ interface EnqueueInput {
 }
 
 export type QueueProgress = {
-  status: 'new' | 'ready' | 'complete' | 'busy' | 'retryable' | 'review' | 'plan_changed' | 'plan_invalid' | 'stale_review' | 'billing_refused';
+  status: 'new' | 'ready' | 'complete' | 'busy' | 'retryable' | 'review' | 'plan_changed' | 'plan_invalid' | 'stale_review' | 'hidden' | 'billing_refused';
   next: number;
   total?: number;
   pending?: Pending;

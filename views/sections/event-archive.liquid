@@ -10,13 +10,18 @@
     <button class="inline-block px-4 py-2 rounded-lg text-sm font-semibold border border-gray-300 bg-white text-gray-700 hover:bg-gray-50 cursor-pointer" type="submit">{{ "events.views.event_archive.restore_event" | t }}</button>
     {% else %}
     <div class="flex flex-col gap-2 items-end">
+      {% unless hidden %}
       <button class="inline-block px-4 py-2 rounded-lg text-sm font-semibold border border-transparent bg-indigo-600 text-white hover:bg-indigo-700 cursor-pointer" type="submit" name="action" value="apply" data-loading-label="{{ "events.views.event_archive.archiving" | t }}" data-confirm="Merge {{ pendingTotal }} guest(s) into the contact database, move this event's RSVP responses and registrations to trash, and mark the event archived?">{{ "events.views.event_archive.merge_archive" | t }}</button>
+      {% endunless %}
       <button class="inline-block px-4 py-2 rounded-lg text-sm font-semibold border border-gray-300 bg-white text-gray-700 hover:bg-gray-50 cursor-pointer" type="submit" name="action" value="skip" data-confirm="{{ "events.views.event_archive.archive_this_event_without_merging_guests_into_contacts_or_trashing_subm" | t }}">{{ "events.views.event_archive.archive_only_no_merge" | t }}</button>
     </div>
     {% endif %}
   </form>
 </div>
 
+{% if hidden %}
+<p class="mb-4 rounded-lg bg-amber-50 border border-amber-200 px-4 py-3 text-sm text-amber-900">Guests cannot be merged into contacts because the CMS hides names and emails of guests or contacts from the Events plugin. You can still archive the event without merging. To allow merging, an administrator can approve it under Plugins → Page types, and you need permission to reveal personal data.</p>
+{% endif %}
 {% if contactsCapped %}
 <p class="mb-4 rounded-lg bg-amber-50 border border-amber-200 px-4 py-3 text-sm text-amber-900">{{ "events.views.event_archive.the_contact_database_is_larger_than_the_reconciliation_cap_matching_cove" | t }}</p>
 {% endif %}

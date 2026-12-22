@@ -17,6 +17,9 @@ import {
   guestAttendance,
   compareByWeightThenName,
   guestSlug,
+  SHOW_PEOPLE,
+  isHiddenPerson,
+  isHiddenValue,
   items,
   listByEvent,
   localized,
@@ -28,6 +31,7 @@ import { compactCheckinCode } from './crypto';
 import { qrSvg, qrTicketSvg } from './qr';
 import { materializedCompanionLinks, plusGuestDetails, type PlusGuestDetail } from './plus-guests';
 import {
+  HIDDEN_RECIPIENTS,
   edmBatchToken,
   emailQuality,
   guestWasSentEdm,
@@ -966,6 +970,7 @@ async function sendGuestEdm(request: Request, cms: CmsClient, views: Fetcher, en
   if (!edm) return listFlash(listId, 'Select an EDM for this list first', returnTo);
   const guest = await cms.get(guestId);
   if (guest.page_type !== 'guest' || pointer(guest.lect, 'mail_list') !== String(listId)) return new Response('not found', { status: 404 });
+  if (isHiddenPerson(guest)) return listFlash(listId, HIDDEN_RECIPIENTS, returnTo);
   try {
     await publishRsvpContext(cms, context.eventId, context.list, edm, [guest]);
   } catch (error) {
@@ -1042,6 +1047,7 @@ async function autoSendEdm(request: Request, cms: CmsClient, views: Fetcher, env
 
   const guests = (await cms.listAll('guest', { pointer: { key: 'mail_list', value: listId } })).filter((guest) => shown.has(guest.id));
   if (!guests.length) return listFlash(listId, 'Nothing was sent: no guests are shown.');
+  if (guests.some(isHiddenPerson)) return listFlash(listId, HIDDEN_RECIPIENTS);
   const qualityRecords = await readEmailQuality(cms, env, guests.map(guest => attr(guest.lect, 'email')));
   const candidates = guests.filter((guest) => {
     const paused = truthyAttr(guest.lect, 'not_send');
@@ -1317,7 +1323,7 @@ async function applyContactToGuest(cms: CmsClient, guest: CmsPage): Promise<bool
     if (error instanceof CmsApiError && (error.status === 404 || error.status === 403)) return false;
     throw error;
   }
-  if (contact.page_type !== 'contact') return false;
+  if (contact.page_type !== 'contact' || isHiddenPerson(contact)) return false;
 
   const fields = contactToGuestFields(contact);
   const name = fields.name || guest.name;
@@ -1403,7 +1409,7 @@ async function listContactsBrowser(
 }
 
 /** Contacts already represented on a list: linked contact ids + guest emails. */
-async function listMembership(cms: CmsClient, listId: number): Promise<{ contactIds: Set<string>; emails: Set<string> }> {
+async function listMembership(cms: CmsClient, listId: number): Promise<{ contactIds: Set<string>; emails: Set<string>; hidden: boolean }> {
   const guests = await cms.listAll('guest', { pointer: { key: 'mail_list', value: listId } });
   const contactIds = new Set<string>();
   const emails = new Set<string>();
@@ -1413,7 +1419,7 @@ async function listMembership(cms: CmsClient, listId: number): Promise<{ contact
     const email = attr(guest.lect, 'email').trim().toLowerCase();
     if (email) emails.add(email);
   }
-  return { contactIds, emails };
+  return { contactIds, emails, hidden: guests.some(isHiddenPerson) };
 }
 
 /** POST: create a guest (canonical lect shape, linked via the `contact` pointer)
@@ -1441,6 +1447,9 @@ async function addContactsToList(request: Request, cms: CmsClient, listId: numbe
       throw error;
     }
     if (contact.page_type !== 'contact') continue;
+    if (isHiddenPerson(contact) || membership.hidden) {
+      return redirect(`${ADMIN_BASE}/rsvp/${listId}/contacts?q=${encodeURIComponent(q)}&flash=${encodeURIComponent(`No guests were added: the CMS hides names and emails of contacts or guests from the Events plugin. ${SHOW_PEOPLE}`)}`);
+    }
     const contactFields = contactToGuestFields(contact);
     if (contactFields.email && membership.emails.has(contactFields.email.toLowerCase())) {
       skipped += 1;
@@ -2391,15 +2400,25 @@ function classifyImport(incoming: IncomingGuest[], existingGuests: CmsPage[], ev
   const update: ImportPlan['update'] = [];
   validateSourceNumbers(incoming);
   const explicitMatch = guestIdentityMatcher(existingGuests);
+  const hidden = existingGuests.some(isHiddenPerson);
   const used = new Set<number>();
   const rows = incoming.map((guest): ImportRow => {
     const explicit = explicitMatch(guest);
     if (explicit && used.has(explicit.id)) throw new ImportValidationError(`Guest ${explicit.id} is identified by multiple import rows.`);
     const source = incomingSourceNo(guest);
     const email = guest.values.email || guest.createDefaults?.email || '';
+    // A file exported while people were hidden holds `***`, which would match any hidden guest.
+    if (!explicit && (isHiddenValue(guest.name) || isHiddenValue(email))) {
+      throw new ImportValidationError('A row has *** instead of a name or email, and no guest on this list has its guest ID or Source No. Add the real name and email, then import again.');
+    }
     const candidates = explicit ? [explicit] : (existingByKey.get(guestMatchKey(guest.name, email)) ?? []).filter(candidate => !used.has(candidate.id) && (!source || !storedSourceNo(candidate.lect) || source === storedSourceNo(candidate.lect)));
     if (!candidates || !candidates.length) {
       if (!guest.name) throw new ImportValidationError(`Guest ID ${guest.id} was not found in this guest list.`);
+      // A row with none of these can only match by name or email. If those are hidden,
+      // it would be added again on every pass.
+      if (hidden && !guest.id && !source && !guest.values.no && !guest.values.contact) {
+        throw new ImportValidationError('The CMS hides guest names and emails from the Events plugin, so rows cannot be matched to the guests already on this list. Give every row a guest ID or a Source No., then import again.');
+      }
       const input = incomingToCreateInput(guest, eventId, listId);
       create.push(input);
       const changes: ImportRow['changes'] = [];
@@ -2815,6 +2834,9 @@ function findDuplicateGuests(guests: CmsPage[]): { total: number; groups: Array<
   return { total, groups };
 }
 
+/** Hidden guests all look alike, so different people would be removed as copies. */
+const HIDDEN_DUPLICATES = `Duplicates cannot be found: the CMS hides guest names and emails from the Events plugin. ${SHOW_PEOPLE}`;
+
 /**
  * GET /rsvp/:id/dedupe — shows what a cleanup would remove before touching
  * anything. Exists because the pre-pagination import re-created the unfetched
@@ -2824,6 +2846,7 @@ async function previewGuestDedupe(cms: CmsClient, views: Fetcher, listId: number
   const context = await guestListContext(cms, listId);
   if (!context) return new Response('not found', { status: 404 });
   const guests = await cms.listAll('guest', { pointer: { key: 'mail_list', value: listId } });
+  if (guests.some(isHiddenPerson)) return listFlash(listId, HIDDEN_DUPLICATES);
   const { total, groups } = findDuplicateGuests(guests);
   return adminView(views, `Remove duplicates — ${context.list.name}`, 'guest-dedupe', {
     eventName: context.event?.name ?? 'Event',
@@ -2852,6 +2875,7 @@ async function applyGuestDedupe(cms: CmsClient, listId: number): Promise<Respons
   const context = await guestListContext(cms, listId);
   if (!context) return new Response('not found', { status: 404 });
   const guests = await cms.listAll('guest', { pointer: { key: 'mail_list', value: listId } });
+  if (guests.some(isHiddenPerson)) return listFlash(listId, HIDDEN_DUPLICATES);
   const { total, groups } = findDuplicateGuests(guests);
   const ids = groups.flatMap((group) => group.remove.map((guest) => guest.id));
 
@@ -4172,6 +4196,7 @@ async function resolveImportContacts(cms: CmsClient, incoming: IncomingGuest[], 
     if (guest.name || !guest.values.contact) return guest;
     const contact = contacts.get(guest.values.contact);
     if (!contact) throw new ImportValidationError(`Contact ${guest.values.contact} was not found or is not readable.`);
+    if (isHiddenPerson(contact)) throw new ImportValidationError(`The CMS hides the name and email of contact ${guest.values.contact} from the Events plugin. Add them to the file.`);
     const fields = contactToGuestFields(contact);
     return { ...guest, name: fields.name || contact.name, createDefaults: fields };
   });
