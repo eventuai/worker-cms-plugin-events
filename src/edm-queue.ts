@@ -33,6 +33,8 @@ interface EnqueueInput {
   batchId: string;
   tenantId?: string;
   actingUserId: string | null;
+  /** The host's signed proof of that user, without which it refuses to charge. Never stored. */
+  actingToken: string | null;
 }
 
 export type QueueProgress = {
@@ -113,7 +115,7 @@ export class EdmQueueProgress {
     if (!checkpoint.billed && input.actingUserId) {
       const tenant = input.tenantId ? await tenantById(this.env, input.tenantId) : await soleTenant(this.env);
       if (!tenant) throw new Error('EDM billing tenant is unavailable');
-      const cms = new CmsClient(tenantClientEnv(this.env, tenant)).actAs(input.actingUserId);
+      const cms = new CmsClient(tenantClientEnv(this.env, tenant)).actAs(input.actingUserId, input.actingToken);
       checkpoint.pending = { id: crypto.randomUUID(), count: 0, kind: 'billing' };
       await this.save(checkpoint);
       try {

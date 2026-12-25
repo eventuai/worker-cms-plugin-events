@@ -194,6 +194,10 @@ export class CmsClient extends BaseCmsClient {
     return this.actingUserId;
   }
 
+  get creditActorToken(): string | null {
+    return this.actingToken;
+  }
+
   get hasActingUser(): boolean {
     return this.actingUserId !== null;
   }

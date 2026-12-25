@@ -4732,6 +4732,8 @@ describe('RSVP EDM sending (guest-list controls)', () => {
       if (url.pathname === '/__cms/credits/charge') {
         const body = JSON.parse(String(init?.body)) as { charge_id: string; key: string; quantity: number };
         expect(new Headers(init?.headers).get('x-acting-user-id')).toBe('42');
+        // The CMS refuses to charge a user this token does not prove.
+        expect(new Headers(init?.headers).get('x-acting-user-token')).toBe('signed-token');
         expect(body).toMatchObject({ key: 'send_edm', quantity: 1 });
         expect(body.charge_id).toMatch(/^edm-(list|auto):50:8:/);
         attempts.push(body.charge_id);
@@ -4760,7 +4762,7 @@ describe('RSVP EDM sending (guest-list controls)', () => {
         method: 'POST',
         headers: {
           'x-plugin-secret': 'shared-secret',
-          'x-cms-user': JSON.stringify({ id: 42, email: 'a@b.c', name: 'Admin', role: 'admin', pii_reveal: true }),
+          'x-cms-user': JSON.stringify({ id: 42, email: 'a@b.c', name: 'Admin', role: 'admin', pii_reveal: true, acting_token: 'signed-token' }),
         },
         body: new URLSearchParams(mode === 'queue' ? { list_id: '8', batch_id: batchId } : { guest_ids: '55' }),
       },

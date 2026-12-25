@@ -1024,7 +1024,7 @@ async function queueGuestList(cms: CmsClient, views: Fetcher, env: EdmEnv, edmId
     }
     const next = await queueProgress(stub, 'enqueue', {
       fingerprint, total: deliveries.length, offset: progress.next, messages, edmId, listId, batchId,
-      tenantId: env.CMS_TENANT_ID, actingUserId: cms.creditActorId,
+      tenantId: env.CMS_TENANT_ID, actingUserId: cms.creditActorId, actingToken: cms.creditActorToken,
     });
     if (next.status === 'billing_refused' && next.billing) {
       throw new CmsApiError(next.billing.status, next.billing.code, 'POST', '/credits/charge', next.billing.body);
