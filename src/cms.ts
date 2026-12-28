@@ -7,7 +7,6 @@
 // ============================================================
 
 import {
-  CmsClient as BaseCmsClient,
   attr,
   compareByWeightThenName,
   items,
@@ -32,6 +31,7 @@ import {
   type CmsCreditShortfall,
   type CmsCreditsInfo,
 } from '@lionrockjs/worker-cms-plugin-decorator-credits';
+import { isUuid, PageRefClient } from './page-ref';
 import { plusGuestDetails } from './plus-guests';
 
 /** Manifest id — must equal MANIFEST.id and the CMS-registered plugin id. */
@@ -100,6 +100,13 @@ export type CmsPage = BaseCmsPage & {
   isPublished?: boolean;
 };
 
+/** The page id or uuid that a link, form field or pointer holds. */
+export function pageRef(value: unknown): number | string | null {
+  if (isUuid(value)) return value;
+  const id = Number(value);
+  return Number.isInteger(id) && id > 0 ? id : null;
+}
+
 /**
  * Selects a related collection of pages for the bulk clone/delete operations.
  * Prefer the lect pointer — the canonical reference (e.g. a guest's list is
@@ -152,7 +159,7 @@ function selectorFields(selector: CollectionSelector, prefix: 'source_' | ''): R
     : { [`${prefix}${prefix ? 'page_id' : 'parent_page_id'}`]: selector.parentPageId };
 }
 
-export class CmsClient extends BaseCmsClient {
+export class CmsClient extends PageRefClient {
   declare credits: CmsCreditMethods['credits'];
   declare creditQuote: CmsCreditMethods['creditQuote'];
   declare chargeCredits: CmsCreditMethods['chargeCredits'];

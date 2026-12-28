@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { primaryGuestWorkflow } from '../src/primary-guests';
 import { qualityDelivery, qualitySlug, readEmailQuality } from '../src/email-quality-records';
 const KEY = { EMAIL_QUALITY_KEY: 'test-quality-key' };
-import { CmsApiError, type CmsClient, type CmsPage } from '../src/cms';
+import { CmsApiError, CmsClient, type CmsPage } from '../src/cms';
 import { renderView } from '../src/templates/liquid';
 import worker from '../src/index';
 const views = { async fetch(input: RequestInfo | URL) { try { return new Response(await readFile(fileURLToPath(new URL(`../views${new URL(String(input)).pathname}`, import.meta.url).href), 'utf8')); } catch { return new Response('not found', { status: 404 }); } } } as Fetcher;
@@ -17,6 +17,7 @@ function setup() {
   const pages = [event, list, otherList, guest, primary];
   const updates: Array<{ id: number; input: { lect: Record<string, unknown> } }> = [];
   const mock = {
+    idOf: CmsClient.prototype.idOf,
     get: vi.fn(async (id: number) => pages.find(page => page.id === id)!),
     listAll: vi.fn(async (type: string) => type === 'mail_list' ? [list, otherList] : pages.filter(p => p.page_type === 'guest')),
     list: vi.fn(async () => ({ pages: [primary, guest], total: 60 })),

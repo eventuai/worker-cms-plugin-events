@@ -30,6 +30,7 @@ import {
   type CmsPage,
 } from './cms';
 import { qrCaption } from './qr-labels';
+import { isUuid, refersTo } from './page-ref';
 import { materializedCompanionLinks, plusGuestDetails, type MaterializedCompanionLink, type PlusGuestDetail } from './plus-guests';
 import { ensureAdhocGuestList } from './rsvp';
 import { adminView } from './templates/views';
@@ -76,8 +77,12 @@ export async function applyResponsePage(cms: CmsClient, response: CmsPage | numb
     const status = attr(page.lect, 'status') || 'confirmed';
     const submittedAt = attr(page.lect, 'submitted_at') || now;
     const answers = responseAnswers(page.lect.answers);
-    const edmId = attr(page.lect, 'edm_id').trim();
     const latestResponse = record(guest.lect.latest_response);
+    const scope = await edmScope(cms, attr(page.lect, 'edm_id'));
+    let responseKey = scope;
+    for (const key of Object.keys(latestResponse)) {
+      if (isUuid(key) && await edmScope(cms, key) === scope) responseKey = key;
+    }
     // Match the legacy RSVP contract: keep a complete, EDM-scoped copy of
     // the submitted form on the guest, while exposing RSVP custom fields as
     // flat lect attributes for CMS lists, exports, and the check-in plugin.
@@ -108,9 +113,9 @@ export async function applyResponsePage(cms: CmsClient, response: CmsPage | numb
         })),
         // Refill permission is single-use and per eDM: this submission closes
         // its own eDM and leaves any other re-opened eDM untouched.
-        refill: closedRefill(guest.lect, edmId),
+        refill: await closedRefill(cms, guest.lect, scope),
         ...customAnswers,
-        latest_response: { ...latestResponse, [edmId || 'latest']: responseSnapshot },
+        latest_response: { ...latestResponse, [responseKey]: responseSnapshot },
         response: [...realEntries(responseLog), {
           status,
           date: submittedAt,
@@ -119,29 +124,37 @@ export async function applyResponsePage(cms: CmsClient, response: CmsPage | numb
         }],
       },
     });
-  } else if (refillOpenFor(guest.lect, attr(page.lect, 'edm_id').trim())) {
-    // Repair a partial prior application without duplicating its response log.
-    await cms.update(guest.id, { lect: { refill: closedRefill(guest.lect, attr(page.lect, 'edm_id').trim()) } });
+  } else {
+    const scope = await edmScope(cms, attr(page.lect, 'edm_id'));
+    if ((await refillScopes(cms, guest.lect)).includes(scope)) {
+      // Repair a partial prior application without duplicating its response log.
+      await cms.update(guest.id, { lect: { refill: await closedRefill(cms, guest.lect, scope) } });
+    }
   }
 
   await cms.update(page.id, { lect: { applied_at: now, applied_guest_id: String(guest.id) } });
   return 'applied';
 }
 
-/** Scope key a response's eDM id maps to in the guest's `refill` list. */
-function refillScope(edmId: string): string {
-  return edmId.trim() || 'latest';
+/**
+ * Scope key a response's eDM maps to in the guest's `refill` list and `latest_response`.
+ * A response may name the eDM by id or by uuid. The key is the id when the eDM is here.
+ */
+async function edmScope(cms: CmsClient, edm: unknown): Promise<string> {
+  const ref = String(edm ?? '').trim();
+  return String((await cms.idOf(ref)) ?? ref) || 'latest';
 }
 
-function refillOpenFor(lect: Record<string, unknown>, edmId: string): boolean {
-  return items(lect, 'refill').some((entry) => String(entry.edm ?? '').trim() === refillScope(edmId));
+/** The scopes that the guest's `refill` rows re-open. */
+async function refillScopes(cms: CmsClient, lect: Record<string, unknown>): Promise<string[]> {
+  const rows = items(lect, 'refill').filter((entry) => String(entry.edm ?? '').trim() !== '');
+  return Promise.all(rows.map((entry) => edmScope(cms, entry.edm)));
 }
 
 /** The guest's `refill` rows minus the eDM this response just consumed. */
-function closedRefill(lect: Record<string, unknown>, edmId: string): Array<Record<string, string>> {
-  return items(lect, 'refill')
-    .map((entry) => String(entry.edm ?? '').trim())
-    .filter((scope) => scope !== '' && scope !== refillScope(edmId))
+async function closedRefill(cms: CmsClient, lect: Record<string, unknown>, consumed: string): Promise<Array<Record<string, string>>> {
+  return (await refillScopes(cms, lect))
+    .filter((scope) => scope !== consumed)
     .map((scope) => ({ edm: scope }));
 }
 
@@ -169,14 +182,14 @@ async function syncRsvpCompanions(
   });
   const anonymousCount = details.filter((detail) => !detail.named).length;
   const named = details.filter((detail) => detail.named);
-  const listId = Number(primary.page_id) || Number(pointerValue(primary.lect, 'mail_list'));
+  const listId = Number(primary.page_id) || await cms.idOf(pointerValue(primary.lect, 'mail_list'));
   if (!listId || named.length === 0) {
     return { anonymousCount, links: materializedCompanionLinks(primary.lect) };
   }
 
   const eventId = pointerValue(primary.lect, 'event');
   const guests = await cms.listAll('guest', { parentId: listId });
-  const linked = guests.filter((guest) => primaryGuestId(guest) === String(primary.id));
+  const linked = guests.filter((guest) => refersTo(primaryGuestId(guest), primary));
   const links: MaterializedCompanionLink[] = [];
   const used = new Set<number>();
 

@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { bulkDeleteGuestLists } from '../src/bulk-guest-lists';
 import { eventGuestLists } from '../src/rsvp';
 import { handleEdmEditView } from '../src/edm';
-import type { CmsClient, CmsPage } from '../src/cms';
+import { CmsClient, type CmsPage } from '../src/cms';
 import worker from '../src/index';
 import { renderView } from '../src/templates/liquid';
 const views = { async fetch(input: RequestInfo | URL) {
@@ -21,6 +21,7 @@ function setup(count = 2) {
   const calls: string[] = [];
   const cms = {
     hasActingUser: false,
+    idOf: CmsClient.prototype.idOf,
     get: vi.fn(async () => event),
     listAll: vi.fn(async () => lists),
     deleteChildrenPass: vi.fn(async (selector: { pointerValue: string }) => { calls.push(`guests:${selector.pointerValue}`); return { trashed: 10, done: true, requests: 1 }; }),

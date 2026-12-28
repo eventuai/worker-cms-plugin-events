@@ -38,6 +38,7 @@ import {
   type CmsPageInput,
 } from './cms';
 import { contactToGuestFields, guestContactId, guestMatchKey } from './rsvp';
+import { byRef, refersTo } from './page-ref';
 import { adminView } from './templates/views';
 import { redirect } from '@lionrockjs/worker-cms-plugin';
 
@@ -102,7 +103,7 @@ async function loadContactIndex(cms: CmsClient): Promise<ContactIndex> {
   const pagesByRequest = [first, ...remaining];
   for (const { pages } of pagesByRequest) {
     for (const contact of pages) {
-      byId.set(String(contact.id), contact);
+      byId.set(String(contact.id), contact).set(contact.uuid, contact);
       const fields = contactToGuestFields(contact);
       const email = fields.email.trim().toLowerCase();
       if (email && !byEmail.has(email)) byEmail.set(email, contact);
@@ -123,6 +124,7 @@ export type ArchiveCategory = 'merged' | 'duplicate' | 'linked' | 'likely' | 'ne
 
 interface ArchiveRow {
   guest: CmsPage;
+  listId: number;
   listName: string;
   /** Identity within the event: email if present, else normalized full name. */
   matchKey: string;
@@ -168,7 +170,7 @@ function driftDetail(guest: CmsPage, contact: CmsPage): string {
 
 function classifyGuest(
   guest: CmsPage,
-  listName: string,
+  list: CmsPage,
   contacts: ContactIndex,
   byKey: Map<string, ArchiveRow>,
 ): ArchiveRow {
@@ -181,7 +183,8 @@ function classifyGuest(
     : '';
   const base = {
     guest,
-    listName,
+    listId: list.id,
+    listName: list.name,
     matchKey,
     duplicate: Boolean(primary),
     duplicateDetail,
@@ -193,7 +196,8 @@ function classifyGuest(
   // Already stamped by an earlier pass — skip on apply, but still claim the
   // match key so duplicates of this guest resolve to the same contact.
   if (attr(guest.lect, 'contact_merged_at').trim()) {
-    const contactId = guestContactId(guest);
+    const contactRef = guestContactId(guest);
+    const contactId = String(contacts.byId.get(contactRef)?.id ?? contactRef);
     const row: ArchiveRow = {
       ...base,
       category: 'merged',
@@ -213,9 +217,10 @@ function classifyGuest(
   }
 
   let row: ArchiveRow;
-  const linkedId = guestContactId(guest);
-  if (linkedId) {
-    const linked = contacts.byId.get(linkedId);
+  const linkedRef = guestContactId(guest);
+  if (linkedRef) {
+    const linked = contacts.byId.get(linkedRef);
+    const linkedId = String(linked?.id ?? linkedRef);
     // A pointer beyond the contact cap (or to a missing page) still counts as
     // linked; apply verifies it with a direct read and falls back to create.
     row = {
@@ -247,12 +252,14 @@ async function buildArchivePlan(cms: CmsClient, eventId: number): Promise<Archiv
   const guests = lists.length
     ? await cms.listAll('guest', { pointer: { key: 'mail_list', values: lists.map((list) => list.id) } })
     : [];
-  const guestsByList = new Map<string, CmsPage[]>();
+  const listsByRef = byRef(lists);
+  const guestsByList = new Map<number, CmsPage[]>();
   for (const guest of guests) {
-    const listId = pointer(guest.lect, 'mail_list');
-    const grouped = guestsByList.get(listId) ?? [];
+    const list = listsByRef.get(pointer(guest.lect, 'mail_list'));
+    if (!list) continue;
+    const grouped = guestsByList.get(list.id) ?? [];
     grouped.push(guest);
-    guestsByList.set(listId, grouped);
+    guestsByList.set(list.id, grouped);
   }
 
   // Once every guest is stamped, trailing passes only need to trash remaining
@@ -265,8 +272,8 @@ async function buildArchivePlan(cms: CmsClient, eventId: number): Promise<Archiv
   const rows: ArchiveRow[] = [];
   const byKey = new Map<string, ArchiveRow>();
   for (const list of lists) {
-    const listGuests = guestsByList.get(String(list.id)) ?? [];
-    for (const guest of listGuests) rows.push(classifyGuest(guest, list.name, contacts, byKey));
+    const listGuests = guestsByList.get(list.id) ?? [];
+    for (const guest of listGuests) rows.push(classifyGuest(guest, list, contacts, byKey));
   }
   return { rows, contacts, readRequests };
 }
@@ -492,7 +499,7 @@ async function archivePass(cms: CmsClient, event: CmsPage, pass: ArchivePass, pl
   const pending = plan.rows.filter((row) => row.category !== 'merged');
   try {
     if (!(await reconcileGuests(cms, event, pending, contactByKey, plan.contacts, pass))) return false;
-    const trashed = await trashSubmissions(cms, event.id, pass);
+    const trashed = await trashSubmissions(cms, event, pass);
     return trashed;
   } catch (error) {
     if (!isSubrequestLimitError(error)) throw error;
@@ -543,8 +550,8 @@ async function reconcileGuests(
     if (pass.done) return false;
     pass.spend(1);
     try {
-      const contact = await cms.get(Number(id));
-      if (contact.page_type === 'contact') contacts.byId.set(id, contact);
+      const contact = await cms.get(id);
+      if (contact.page_type === 'contact') contacts.byId.set(id, contact).set(String(contact.id), contact);
     } catch (error) {
       if (!(error instanceof CmsApiError && (error.status === 404 || error.status === 403))) throw error;
     }
@@ -576,8 +583,10 @@ async function reconcileGuests(
 
   const rowsByContact = new Map<string, ArchiveRow[]>();
   for (const [key, rows] of rowsByKey) {
-    const contactId = contactByKey.get(key);
-    if (!contactId) throw new CmsApiError(500, 'contact_resolution_failed', 'PATCH', '/pages/batch');
+    // Grouped by the contact's id: two groups for one contact would overwrite each other's history.
+    const target = contacts.byId.get(contactByKey.get(key) ?? '');
+    if (!target) throw new CmsApiError(500, 'contact_resolution_failed', 'PATCH', '/pages/batch');
+    const contactId = String(target.id);
     const grouped = rowsByContact.get(contactId) ?? [];
     grouped.push(...rows);
     rowsByContact.set(contactId, grouped);
@@ -663,7 +672,7 @@ function eventHistoryEntry(event: CmsPage, row: ArchiveRow): Record<string, unkn
     remark,
     _ref: guest.uuid,
     // <guest list>/<guest>: the contacts plugin links its event history to it.
-    _guest: `${pointer(guest.lect, 'mail_list') || guest.page_id}/${guest.id}`,
+    _guest: `${row.listId}/${guest.id}`,
   };
 }
 
@@ -713,7 +722,7 @@ function contactInputFromGuest(event: CmsPage, row: ArchiveRow, historyRows: Arc
  * already-responded checks) are untouched — only the draft copies go away.
  * Returns true when none remain.
  */
-async function trashSubmissions(cms: CmsClient, eventId: number, pass: ArchivePass): Promise<boolean> {
+async function trashSubmissions(cms: CmsClient, event: CmsPage, pass: ArchivePass): Promise<boolean> {
   // Responses carry the event only as a lect attribute (no pointer index), so
   // list them all and filter; trashed rows leave the listing, making each pass
   // pick up where the last stopped.
@@ -721,7 +730,7 @@ async function trashSubmissions(cms: CmsClient, eventId: number, pass: ArchivePa
   const responses = await cms.listAll('rsvp_response', {});
   pass.spend(Math.floor(responses.length / 500));
   const responseIds = responses
-    .filter((page) => attr(page.lect, 'event_id') === String(eventId))
+    .filter((page) => refersTo(attr(page.lect, 'event_id'), event))
     .map((page) => page.id);
   for (let start = 0; start < responseIds.length; start += TRASH_BATCH) {
     if (pass.done) return false;
@@ -735,7 +744,7 @@ async function trashSubmissions(cms: CmsClient, eventId: number, pass: ArchivePa
   for (;;) {
     if (pass.done) return false;
     pass.spend(1);
-    const { ids, more } = await cms.listIdsPage('rsvp_registration', { parentId: eventId }, TRASH_BATCH);
+    const { ids, more } = await cms.listIdsPage('rsvp_registration', { parentId: event.id }, TRASH_BATCH);
     if (!ids.length) return true;
     if (pass.done) return false;
     pass.spend(1);

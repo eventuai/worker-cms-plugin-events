@@ -3,7 +3,8 @@ import { plusGuestDetails } from './plus-guests';
 import { assistantCcEmails } from './contact-email';
 import { attachmentProblem, edmAttachments, loadAttachments, type AttachmentCache, type AttachmentFile, type EmailAttachment } from './edm-attachments';
 import { salutation } from './salutation';
-import { CmsApiError, CmsClient, attr, blocks, chargeCreditAction, SHOW_PEOPLE, isHiddenPerson, items, localized, pointer, type CmsPage } from './cms';
+import { CmsApiError, CmsClient, attr, blocks, chargeCreditAction, SHOW_PEOPLE, isHiddenPerson, items, localized, pageRef, pointer, type CmsPage } from './cms';
+import { byRef, refersTo } from './page-ref';
 import type { QueueProgress } from './edm-queue';
 import { compactCheckinCode, signPayload } from './crypto';
 import { mjmlToHtml } from './mjml';
@@ -462,7 +463,7 @@ export async function handleEdmEditView(
   const isEdit = ctx.mode === 'edit';
 
   // Resolve the parent event (for the header + preview) from the page's pointer.
-  const eventId = pageId(pointer(lect, 'event'));
+  const eventId = await cms.idOf(pointer(lect, 'event'));
   let eventName = '';
   if (eventId) {
     try {
@@ -577,7 +578,7 @@ export async function handleEdmAdmin(
     return edmNewForm(cms, views, url, jsonOnly);
   }
 
-  const edmId = pageId(segments[0]);
+  const edmId = await cms.idOf(segments[0]);
   if (!edmId) return notFoundView(views, 'EDM not found.', jsonOnly);
   if (segments[1] === 'preview' && request.method === 'POST') {
     return edmPreview(cms, views, env, edmId, url.searchParams.get('language') ?? undefined, true);
@@ -666,9 +667,11 @@ export async function dispatchDueMailLists(cms: CmsClient, views: Fetcher, env: 
 
   for (const list of lists) {
     const scheduledAt = Date.parse(attr(list.lect, 'blast_datetime'));
-    const edmId = pageId(pointer(list.lect, 'edm'));
-    if (!edmId || Number.isNaN(scheduledAt) || scheduledAt > now || attr(list.lect, 'blasted_at')) continue;
+    const edmRef = pointer(list.lect, 'edm');
+    if (!edmRef || Number.isNaN(scheduledAt) || scheduledAt > now || attr(list.lect, 'blasted_at')) continue;
     try {
+      const edmId = await cms.idOf(edmRef);
+      if (!edmId) continue;
       const problem = await attachmentProblem(env, await cms.get(edmId));
       if (problem) throw new Error(problem);
       const count = await queueGuestList(cms, views, env, edmId, list.id, `scheduled-${scheduledAt}`);
@@ -693,11 +696,11 @@ async function edmIndex(cms: CmsClient, views: Fetcher, jsonOnly = false): Promi
     cms.list('edm', { limit: 500 }),
     cms.list('event', { limit: 500 }),
   ]);
-  const eventsById = new Map(events.map((event) => [event.id, event]));
+  const eventsByRef = byRef(events);
   return adminView(views, 'EDMs', 'edm-list', {
     newHref: `${ADMIN_BASE}/edm/new`,
     edms: edms.map((edm) => {
-      const event = eventsById.get(pageId(pointer(edm.lect, 'event')) ?? 0);
+      const event = eventsByRef.get(pointer(edm.lect, 'event'));
       return {
         name: edm.name,
         subject: localized(edm.lect, 'subject') || edm.name,
@@ -712,11 +715,11 @@ async function edmIndex(cms: CmsClient, views: Fetcher, jsonOnly = false): Promi
 /** Minimal "New EDM" step: pick the event + name, then hand off to the editor. */
 async function edmNewForm(cms: CmsClient, views: Fetcher, url: URL, jsonOnly = false): Promise<Response> {
   const { pages: events } = await cms.list('event', { limit: 500 });
-  const selectedEventId = pageId(url.searchParams.get('event_id'));
+  const selectedEvent = url.searchParams.get('event_id');
   return adminView(views, 'New EDM', 'edm-form', {
     action: `${ADMIN_BASE}/edm/new`,
     backHref: `${ADMIN_BASE}/edm`,
-    events: events.map((event) => ({ id: event.id, name: event.name, selected: event.id === selectedEventId })),
+    events: events.map((event) => ({ id: event.id, name: event.name, selected: refersTo(selectedEvent, event) })),
   }, jsonOnly);
 }
 
@@ -727,7 +730,7 @@ async function edmNewForm(cms: CmsClient, views: Fetcher, url: URL, jsonOnly = f
  */
 async function createEdm(request: Request, cms: CmsClient, views: Fetcher, jsonOnly = false): Promise<Response> {
   const form = await request.formData();
-  const eventId = pageId(form.get('event_id'));
+  const eventId = await cms.idOf(form.get('event_id'));
   const name = formText(form, 'name');
   if (!eventId || !name) return redirect(`${ADMIN_BASE}/edm/new`);
   const event = await cms.get(eventId);
@@ -763,7 +766,7 @@ async function edmPreview(
 ): Promise<Response> {
   const edm = await cms.get(edmId);
   if (edm.page_type !== 'edm') return notFoundView(views, 'EDM not found.');
-  const eventId = pageId(pointer(edm.lect, 'event')) ?? pageId(edm.page_id);
+  const eventId = await cms.idOf(pointer(edm.lect, 'event')) ?? pageId(edm.page_id);
   let eventSlug = '';
   let validEvent = false;
   if (eventId) {
@@ -841,12 +844,13 @@ async function sendTest(request: Request, cms: CmsClient, views: Fetcher, env: E
 async function assignGuestList(request: Request, cms: CmsClient, views: Fetcher, edmId: number, jsonOnly = false): Promise<Response> {
   const edm = await cms.get(edmId);
   if (edm.page_type !== 'edm') return notFoundView(views, 'EDM not found.', jsonOnly);
-  const listId = pageId(formText(await request.formData(), 'list_id'));
+  const listId = await cms.idOf(formText(await request.formData(), 'list_id'));
   if (!listId) return redirect(editorHref(edmId));
   const list = await cms.get(listId);
   // The list and EDM must belong to the same event (by their `event` pointer).
-  const eventId = pointer(edm.lect, 'event');
-  if (list.page_type !== 'mail_list' || pointer(list.lect, 'event') !== eventId) return notFoundView(views, 'Guest list not found.', jsonOnly);
+  const eventId = await cms.idOf(pointer(edm.lect, 'event'));
+  const sameEvent = eventId ? await cms.pointsTo(list, 'event', eventId) : pointer(list.lect, 'event') === pointer(edm.lect, 'event');
+  if (list.page_type !== 'mail_list' || !sameEvent) return notFoundView(views, 'Guest list not found.', jsonOnly);
   await chargeCreditAction(cms, 'assign_edm_to_guest_list', 1, {
     entityType: 'mail_list',
     entityId: list.id,
@@ -869,7 +873,7 @@ export function edmBatchToken(value: string | null): string | null {
 async function sendGuestList(request: Request, cms: CmsClient, views: Fetcher, env: EdmEnv, edmId: number, jsonOnly = false): Promise<Response> {
   if (!env.MAIL_QUEUE) return mailError(views, 'MAIL_QUEUE must be configured before sending to a guest list.', jsonOnly);
   const form = await request.formData();
-  const listId = pageId(formText(form, 'list_id'));
+  const listId = await cms.idOf(formText(form, 'list_id'));
   if (!listId) return redirect(editorHref(edmId));
   const batchId = edmBatchToken(form.has('batch_id') ? formText(form, 'batch_id') : null);
   if (!batchId) return new Response('Invalid EDM batch ID', { status: 400 });
@@ -917,14 +921,14 @@ async function queueProgress(stub: DurableObjectStub, action: string, body?: unk
 }
 
 async function reviewGuestListQueue(request: Request, cms: CmsClient, views: Fetcher, env: EdmEnv, edmId: number, url: URL, jsonOnly: boolean): Promise<Response> {
-  const listId = pageId(url.searchParams.get('list_id') ?? '');
+  const listId = await cms.idOf(url.searchParams.get('list_id'));
   const batchId = url.searchParams.get('batch_id');
   const scheduled = url.searchParams.get('scheduled') === '1';
   if (!listId || !batchId || !edmBatchToken(batchId) || (scheduled && !/^\d{1,16}$/.test(batchId))) {
     return Response.json({ error: 'invalid_edm_batch' }, { status: 400 });
   }
   const [edm, list] = await Promise.all([cms.get(edmId), cms.get(listId)]);
-  if (edm.page_type !== 'edm' || list.page_type !== 'mail_list' || pointer(list.lect, 'edm') !== String(edmId)) {
+  if (edm.page_type !== 'edm' || list.page_type !== 'mail_list' || !(await cms.pointsTo(list, 'edm', edmId))) {
     return Response.json({ error: 'not_found' }, { status: 404 });
   }
   if (!env.EDM_QUEUE_PROGRESS) return Response.json({ error: 'edm_queue_checkpoint_unavailable' }, { status: 503 });
@@ -964,11 +968,11 @@ async function queueGuestList(cms: CmsClient, views: Fetcher, env: EdmEnv, edmId
   const previous = await queueProgress(stub, 'status');
   if (previous.status === 'review' || previous.status === 'complete' || previous.status === 'busy') return previous;
   const [edm, list] = await Promise.all([cms.get(edmId), cms.get(listId)]);
-  if (edm.page_type !== 'edm' || list.page_type !== 'mail_list' || pointer(list.lect, 'edm') !== String(edmId)) return null;
+  if (edm.page_type !== 'edm' || list.page_type !== 'mail_list' || !(await cms.pointsTo(list, 'edm', edmId))) return null;
   const guests = await cms.listAll('guest', { parentId: listId });
   if (guests.some(isHiddenPerson)) return { ...previous, status: 'hidden' };
 
-  const eventId = pageId(pointer(edm.lect, 'event')) ?? pageId(edm.page_id);
+  const eventId = await cms.idOf(pointer(edm.lect, 'event')) ?? pageId(edm.page_id);
   const recipients = guests.filter((guest) => {
     const recipient = attr(guest.lect, 'email');
     return recipient && isEmail(recipient) && !truthyAttr(guest.lect, 'not_send');
@@ -990,7 +994,7 @@ async function queueGuestList(cms: CmsClient, views: Fetcher, env: EdmEnv, edmId
   const headers = deliveryHeaders(values);
   const attachmentFiles = edmAttachments(edm);
 
-  const contacts = truthyAttr(edm.lect, 'cc_enable') ? await ccContacts(cms, recipients) : new Map<number, CmsPage>();
+  const contacts = truthyAttr(edm.lect, 'cc_enable') ? await ccContacts(cms, recipients) : new Map<string, CmsPage>();
   const deliveries: EmailDelivery[] = [];
   for (const guest of recipients) {
     const recipient = attr(guest.lect, 'email');
@@ -1070,10 +1074,10 @@ export async function publishRsvpContext(
   edm: CmsPage,
   guests: CmsPage[],
 ): Promise<void> {
-  if (!eventId || list.page_type !== 'mail_list' || pointer(list.lect, 'event') !== String(eventId)) {
+  if (!eventId || list.page_type !== 'mail_list' || !(await cms.pointsTo(list, 'event', eventId))) {
     throw new Error('Guest list is not linked to a valid event');
   }
-  const edmEventId = pageId(pointer(edm.lect, 'event')) ?? pageId(edm.page_id);
+  const edmEventId = await cms.idOf(pointer(edm.lect, 'event')) ?? pageId(edm.page_id);
   if (edm.page_type !== 'edm' || edmEventId !== eventId) {
     throw new Error('EDM and guest list must belong to the same event');
   }
@@ -1081,7 +1085,7 @@ export async function publishRsvpContext(
     if (
       guest.page_type !== 'guest'
       || guest.page_id !== list.id
-      || pointer(guest.lect, 'mail_list') !== String(list.id)
+      || !refersTo(pointer(guest.lect, 'mail_list'), list)
     ) {
       throw new Error(`Guest ${guest.id} does not belong to guest list ${list.id}`);
     }
@@ -1115,14 +1119,14 @@ export function emailQuality(email: string): 'good' | 'risky' | 'invalid' {
 }
 
 /** Has this guest already been sent the given EDM? (recorded in lect.sent_edm). */
-export function guestWasSentEdm(guest: CmsPage, edmId: number): boolean {
+export function guestWasSentEdm(guest: CmsPage, edm: CmsPage): boolean {
   const sent = guest.lect.sent_edm;
   return Array.isArray(sent) && sent.some((entry) => {
     if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
       const record = entry as Record<string, unknown>;
-      return String(record.edm ?? record.edm_id ?? '') === String(edmId);
+      return refersTo(record.edm ?? record.edm_id, edm);
     }
-    return String(entry) === String(edmId);
+    return refersTo(entry, edm);
   });
 }
 
@@ -1645,24 +1649,24 @@ export function guestCcHeaders(edm: CmsPage, guest: CmsPage): { cc?: string[] } 
 }
 
 /** Re-resolve assistants for linked contacts so old spouse-inclusive guest snapshots cannot leak into newly enabled CC delivery. */
-export async function deliveryCcHeaders(cms: CmsClient, edm: CmsPage, guest: CmsPage, contacts?: Map<number, CmsPage>): Promise<{ cc?: string[] }> {
+export async function deliveryCcHeaders(cms: CmsClient, edm: CmsPage, guest: CmsPage, contacts?: Map<string, CmsPage>): Promise<{ cc?: string[] }> {
   if (!truthyAttr(edm.lect, 'cc_enable')) return {};
-  const contactId = pageId(pointer(guest.lect, 'contact') || attr(guest.lect, 'contact_id'));
-  if (!contactId) return guestCcHeaders(edm, guest);
+  const contactRef = pageRef(pointer(guest.lect, 'contact') || attr(guest.lect, 'contact_id'));
+  if (!contactRef) return guestCcHeaders(edm, guest);
   // A missing/unreadable contact must not fall back to a stale spouse-inclusive CC snapshot.
-  const contact = contacts ? contacts.get(contactId) : await cms.get(contactId);
+  const contact = contacts ? contacts.get(String(contactRef)) : await cms.get(contactRef);
   if (!contact || contact.page_type !== 'contact') throw new Error('Linked contact not found for assistant CC');
   return guestCcHeaders(edm, { ...guest, lect: { ...guest.lect, cc: assistantCcEmails(contact.lect, attr(guest.lect, 'email')).join(',') } });
 }
 
-/** Read linked contacts in batches, avoiding one CMS subrequest per queued recipient. */
-async function ccContacts(cms: CmsClient, guests: CmsPage[]): Promise<Map<number, CmsPage>> {
-  const ids = [...new Set(guests.map(guest => pageId(pointer(guest.lect, 'contact') || attr(guest.lect, 'contact_id'))).filter((id): id is number => id !== null))];
-  const contacts = new Map<number, CmsPage>();
-  for (const batch of chunks(ids, 100)) {
+/** Read linked contacts in batches, avoiding one CMS subrequest per queued recipient. Each is found under its id and its uuid. */
+async function ccContacts(cms: CmsClient, guests: CmsPage[]): Promise<Map<string, CmsPage>> {
+  const refs = [...new Set(guests.map(guest => pageRef(pointer(guest.lect, 'contact') || attr(guest.lect, 'contact_id'))).filter((ref) => ref !== null))];
+  const contacts: CmsPage[] = [];
+  for (const batch of chunks(refs, 100)) {
     const params = new URLSearchParams({ page_type: 'contact', ids: batch.join(','), limit: String(batch.length) });
     const result = await cms.request<{ pages: CmsPage[] }>('GET', `/pages?${params}`);
-    for (const contact of result.pages) contacts.set(contact.id, contact);
+    contacts.push(...result.pages);
   }
-  return contacts;
+  return byRef(contacts);
 }

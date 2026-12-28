@@ -23,12 +23,14 @@ import {
   items,
   listByEvent,
   localized,
+  pageRef,
   pointer,
   type CmsPage,
   type CmsPageInput,
 } from './cms';
 import { compactCheckinCode } from './crypto';
 import { qrSvg, qrTicketSvg } from './qr';
+import { byRef, isUuid } from './page-ref';
 import { materializedCompanionLinks, plusGuestDetails, type PlusGuestDetail } from './plus-guests';
 import {
   HIDDEN_RECIPIENTS,
@@ -110,14 +112,14 @@ export async function guestsByMailList(cms: CmsClient, lists: CmsPage[], q = '')
   const grouped = new Map<string, CmsPage[]>();
   const ids = [...new Set(lists.map((list) => String(list.id)))];
   for (const id of ids) grouped.set(id, []);
+  const listsByRef = byRef(lists);
 
   for (let offset = 0; offset < ids.length; offset += CMS_POINTER_VALUES_LIMIT) {
     const values = ids.slice(offset, offset + CMS_POINTER_VALUES_LIMIT);
     const guests = await cms.listAll('guest', { pointer: { key: 'mail_list', values }, q });
     for (const guest of guests) {
-      const listId = pointer(guest.lect, 'mail_list');
-      const bucket = grouped.get(listId);
-      if (bucket) bucket.push(guest);
+      const list = listsByRef.get(pointer(guest.lect, 'mail_list'));
+      if (list) grouped.get(String(list.id))!.push(guest);
     }
   }
   return grouped;
@@ -301,7 +303,7 @@ export async function handleRsvpAdmin(
     return guestListForm(cms, views, url, jsonOnly);
   }
 
-  const listId = pageId(segments[0]);
+  const listId = await cms.idOf(segments[0]);
   if (!listId) return new Response('not found', { status: 404 });
 
   // Legacy event screens linked guest actions directly to an event id. Keep
@@ -325,7 +327,7 @@ export async function handleRsvpAdmin(
     || (segments[1] === 'guests' && segments[2] === 'new')
   );
   if (archivedWorkflow) {
-    const targetEventId = pageId(pointer(target.lect, 'event'));
+    const targetEventId = await cms.idOf(pointer(target.lect, 'event'));
     const targetEvent = targetEventId ? await cms.get(targetEventId).catch(() => null) : null;
     if (targetEvent?.page_type === 'event' && eventIsArchived(targetEvent)) return archivedEventImmutable();
   }
@@ -380,7 +382,7 @@ export async function handleRsvpAdmin(
   }
 
   if (segments[1] === 'guests') {
-    const guestId = pageId(segments[2]);
+    const guestId = await cms.idOf(segments[2]);
     if (!guestId) return new Response('not found', { status: 404 });
     if (segments[3] === 'primary-guest') {
       if (!canEdit) return forbidden();
@@ -424,7 +426,7 @@ export async function handleRsvpAdmin(
     }
     if (segments[3] === 'preview' && (request.method === 'GET' || request.method === 'POST')) {
       if (!canManageEmail || !canRevealPii) return forbidden();
-      return previewGuestEdm(cms, views, env, listId, guestId, request.method === 'POST', pageId(url.searchParams.get('edm')));
+      return previewGuestEdm(cms, views, env, listId, guestId, request.method === 'POST', pageRef(url.searchParams.get('edm')));
     }
     if (segments[3] === 'qrcode') {
       if (!canCheckIn) return forbidden();
@@ -466,7 +468,7 @@ export async function handleGuestEditView(
 
   let currentGuest: CmsPage | undefined;
   let lect = parseLect(ctx.page.lect);
-  let listId = pageId(pointer(lect, 'mail_list')) ?? pageId(ctx.page.page_id) ?? pageId(ctx.page.pageId);
+  let listId = await cms.idOf(pointer(lect, 'mail_list')) ?? pageId(ctx.page.page_id) ?? pageId(ctx.page.pageId);
   if (!listId) return new Response('not found', { status: 404 });
 
   let context = await guestListContext(cms, listId);
@@ -480,7 +482,7 @@ export async function handleGuestEditView(
     if (refreshed?.page_type === 'guest' && refreshed.id === ctx.page.id) {
       currentGuest = refreshed;
       lect = parseLect(refreshed.lect);
-      const refreshedListId = pageId(pointer(lect, 'mail_list')) ?? pageId(refreshed.page_id) ?? listId;
+      const refreshedListId = await cms.idOf(pointer(lect, 'mail_list')) ?? pageId(refreshed.page_id) ?? listId;
       if (refreshedListId !== listId) {
         listId = refreshedListId;
         context = await guestListContext(cms, listId);
@@ -579,7 +581,7 @@ export async function ensureAdhocGuestList(
 }
 
 async function rsvpIndex(cms: CmsClient, views: Fetcher, url: URL, jsonOnly = false, access?: EventAdminAccess): Promise<Response> {
-  const eventFilter = pageId(url.searchParams.get('event'));
+  const eventFilter = await cms.idOf(url.searchParams.get('event'));
   if (eventFilter) return eventGuestLists(cms, views, eventFilter, jsonOnly, access);
   const canEdit = access?.canEdit ?? true;
 
@@ -587,20 +589,20 @@ async function rsvpIndex(cms: CmsClient, views: Fetcher, url: URL, jsonOnly = fa
     cms.list('event', { limit: 500 }),
     cms.list('mail_list', { limit: 500 }),
   ]);
-  const eventById = new Map(events.map((event) => [event.id, event]));
+  const eventsByRef = byRef(events);
 
   return adminView(views, 'RSVP guest lists', 'guest-lists', {
     title: 'RSVP guest lists',
     subtitle: 'Each list has its own guests, import/export tools and RSVP delivery state.',
     newHref: canEdit ? `${ADMIN_BASE}/rsvp/new` : '',
-    lists: lists.map((list) => guestListRow(list, eventById.get(pageId(pointer(list.lect, 'event')) ?? 0), access)),
+    lists: lists.map((list) => guestListRow(list, eventsByRef.get(pointer(list.lect, 'event')), access)),
   }, jsonOnly);
 }
 
 async function guestListForm(cms: CmsClient, views: Fetcher, url: URL, jsonOnly = false): Promise<Response> {
   const { pages: allEvents } = await cms.list('event', { limit: 500 });
   const pages = allEvents.filter((event) => !eventIsArchived(event));
-  const selectedEventId = pageId(url.searchParams.get('event_id'));
+  const selectedEventId = await cms.idOf(url.searchParams.get('event_id'));
   const listedEvent = selectedEventId ? allEvents.find((event) => event.id === selectedEventId) : undefined;
   const fetchedEvent = selectedEventId && !listedEvent
     ? await cms.get(selectedEventId).catch(() => null)
@@ -621,7 +623,7 @@ async function guestListForm(cms: CmsClient, views: Fetcher, url: URL, jsonOnly 
 async function createGuestList(request: Request, cms: CmsClient): Promise<Response> {
   const form = await request.formData();
   const url = new URL(request.url);
-  const eventId = pageId(form.get('event_id')) ?? pageId(url.searchParams.get('event_id'));
+  const eventId = await cms.idOf(form.get('event_id')) ?? await cms.idOf(url.searchParams.get('event_id'));
   const name = formText(form, 'name');
   if (!eventId || !name) {
     return redirect(eventId ? `${ADMIN_BASE}/rsvp/new?event_id=${eventId}` : `${ADMIN_BASE}/rsvp/new`);
@@ -668,7 +670,7 @@ async function guestList(cms: CmsClient, env: QualityKeyEnv, views: Fetcher, lis
   // EDMs of this list's event populate the "select EDM" dropdown; the list's own
   // `*edm` pointer is the current selection. When set, the send/preview controls
   // and the auto-send buttons appear.
-  const selectedEdmId = pageId(pointer(context.list.lect, 'edm'));
+  const selectedEdmId = await cms.idOf(pointer(context.list.lect, 'edm'));
   const eventEdms = context.eventId
     ? await listByEvent(cms, 'edm', context.eventId)
     : [];
@@ -727,7 +729,7 @@ async function guestList(cms: CmsClient, env: QualityKeyEnv, views: Fetcher, lis
     hasCustomFields: customFields.length > 0,
     selectedCustomFieldKey: selectedCustomField?.key ?? '',
     total: noFilter ? pages.length : filteredGuests.length,
-    guests: guests.map((guest) => guestRow(guest, listId, canManageEmail && mutable && hasEdm ? selectedEdm!.id : null, selectedCustomField, '', q, access, archived, qualityRecords.get(qualityEmail(attr(guest.lect, 'email'))))),
+    guests: guests.map((guest) => guestRow(guest, listId, canManageEmail && mutable && hasEdm ? selectedEdm : null, selectedCustomField, '', q, access, archived, qualityRecords.get(qualityEmail(attr(guest.lect, 'email'))))),
   }, jsonOnly);
 }
 
@@ -737,7 +739,7 @@ async function guestForm(cms: CmsClient, views: Fetcher, listId: number, guestId
   if (!guestId && eventIsArchived(context.event)) return archivedEventImmutable();
 
   const guest = guestId ? await cms.get(guestId) : undefined;
-  if (guest && (guest.page_type !== 'guest' || pointer(guest.lect, 'mail_list') !== String(listId))) return new Response('not found', { status: 404 });
+  if (guest && (guest.page_type !== 'guest' || !(await cms.pointsTo(guest, 'mail_list', listId)))) return new Response('not found', { status: 404 });
   return guestFormView(cms, views, context, listId, guest, { jsonOnly });
 }
 
@@ -780,7 +782,7 @@ async function guestFormView(
   const responseHistorySections = guest ? guestResponseSections(guest, responsePages, guestEdmPages, listId) : [];
   const responseCustomSections = withRefillControls(
     latestResponseSectionsByTitle(responseHistorySections),
-    guest ? openRefillScopes(guest.lect) : new Set<string>(),
+    guest ? openRefillScopes(guest.lect, guestEdmPages) : new Set<string>(),
   );
   const activity = guest ? guestActivity(guest, guestEdmPages, responseHistorySections) : [];
   const plusGuests = guest ? plusGuestDetails(guest.lect).map(detail => ({ ...detail, qrLabel: attr(items(guest.lect, 'plus_one_qrcode')[detail.index] ?? {}, 'label') })) : [];
@@ -789,7 +791,7 @@ async function guestFormView(
     editHref: guestEditHref(companion.guestId, listId, guestEditHref(guest.id, listId)),
     qrHref: `${ADMIN_BASE}/rsvp/${listId}/guests/${companion.guestId}/qrcode`,
   })) : [];
-  const companionPrimaryId = pageId(values.primary_guest);
+  const companionPrimary = pageRef(values.primary_guest);
   const companionAnswers = guest && Array.isArray(guest.lect.companion_answers)
     ? guest.lect.companion_answers.filter((answer): answer is Record<string, unknown> => Boolean(answer) && typeof answer === 'object' && !Array.isArray(answer)).map((answer) => ({
       label: String(answer.label ?? ''),
@@ -821,10 +823,10 @@ async function guestFormView(
     hasPlusGuests: plusGuests.length > 0,
     linkedCompanions,
     hasLinkedCompanions: linkedCompanions.length > 0,
-    companionOf: companionPrimaryId ? {
-      id: companionPrimaryId,
+    companionOf: companionPrimary ? {
+      id: companionPrimary,
       name: attr(guest?.lect ?? {}, 'primary_guest_name') || `Guest ${values.primary_guest}`,
-      editHref: guest ? guestEditHref(companionPrimaryId, listId, guestEditHref(guest.id, listId)) : '',
+      editHref: guest ? guestEditHref(companionPrimary, listId, guestEditHref(guest.id, listId)) : '',
     } : null,
     primaryGuestHref: guest && !readOnly ? `${ADMIN_BASE}/rsvp/${listId}/guests/${guest.id}/primary-guest` : '',
     companionAnswers,
@@ -866,7 +868,7 @@ async function createGuest(request: Request, cms: CmsClient, listId: number): Pr
 
 async function deleteGuest(cms: CmsClient, listId: number, guestId: number): Promise<Response> {
   const guest = await cms.get(guestId);
-  if (guest.page_type !== 'guest' || pointer(guest.lect, 'mail_list') !== String(listId)) return new Response('not found', { status: 404 });
+  if (guest.page_type !== 'guest' || !(await cms.pointsTo(guest, 'mail_list', listId))) return new Response('not found', { status: 404 });
   await chargeCreditAction(cms, 'delete_guest', 1, { entityType: 'guest', entityId: guestId });
   await cms.remove(guestId);
   return redirect(`${ADMIN_BASE}/rsvp/${listId}`);
@@ -909,7 +911,7 @@ function lectPointers(page: CmsPage): Record<string, unknown> {
 
 /** Resolves the EDM a guest list is linked to (its `*edm` pointer), if reachable. */
 async function resolveListEdm(cms: CmsClient, list: CmsPage): Promise<CmsPage | null> {
-  const edmId = pageId(pointer(list.lect, 'edm'));
+  const edmId = await cms.idOf(pointer(list.lect, 'edm'));
   if (!edmId) return null;
   try {
     const edm = await cms.get(edmId);
@@ -947,7 +949,9 @@ async function setListEdm(request: Request, cms: CmsClient, listId: number): Pro
   const list = await cms.get(listId);
   if (list.page_type !== 'mail_list') return new Response('not found', { status: 404 });
   const form = await request.formData();
-  const edmId = pageId(form.get('edm_id'));
+  const edmId = await cms.idOf(form.get('edm_id'));
+  // An unknown eDM must not clear the one that is set.
+  if (!edmId && isUuid(form.get('edm_id'))) return new Response('not found', { status: 404 });
   const pointers = lectPointers(list);
   if (edmId) pointers.edm = String(edmId);
   else pointers.edm = '';
@@ -969,7 +973,7 @@ async function sendGuestEdm(request: Request, cms: CmsClient, views: Fetcher, en
   const edm = await resolveListEdm(cms, context.list);
   if (!edm) return listFlash(listId, 'Select an EDM for this list first', returnTo);
   const guest = await cms.get(guestId);
-  if (guest.page_type !== 'guest' || pointer(guest.lect, 'mail_list') !== String(listId)) return new Response('not found', { status: 404 });
+  if (guest.page_type !== 'guest' || !(await cms.pointsTo(guest, 'mail_list', listId))) return new Response('not found', { status: 404 });
   if (isHiddenPerson(guest)) return listFlash(listId, HIDDEN_RECIPIENTS, returnTo);
   try {
     await publishRsvpContext(cms, context.eventId, context.list, edm, [guest]);
@@ -1040,19 +1044,19 @@ async function autoSendEdm(request: Request, cms: CmsClient, views: Fetcher, env
   if (!form.has('guest_ids')) {
     return listFlash(listId, 'Nothing was sent: the page did not say which guests are shown. Reload the page and try again. If this continues, approve the Events plugin’s updated scripts in the CMS.');
   }
-  const shown = new Set(formText(form, 'guest_ids').split(',').map(pageId));
+  const shown = new Set(formText(form, 'guest_ids').split(',').map((value) => value.trim()));
   const attachments: AttachmentCache = new Map();
   const problem = await attachmentProblem(env, edm, attachments);
   if (problem) return listFlash(listId, problem);
 
-  const guests = (await cms.listAll('guest', { pointer: { key: 'mail_list', value: listId } })).filter((guest) => shown.has(guest.id));
+  const guests = (await cms.listAll('guest', { pointer: { key: 'mail_list', value: listId } })).filter((guest) => shown.has(String(guest.id)) || shown.has(guest.uuid));
   if (!guests.length) return listFlash(listId, 'Nothing was sent: no guests are shown.');
   if (guests.some(isHiddenPerson)) return listFlash(listId, HIDDEN_RECIPIENTS);
   const qualityRecords = await readEmailQuality(cms, env, guests.map(guest => attr(guest.lect, 'email')));
   const candidates = guests.filter((guest) => {
     const paused = truthyAttr(guest.lect, 'not_send');
     const matches = qualityDelivery(qualityRecords.get(qualityEmail(attr(guest.lect, 'email'))), emailQuality(attr(guest.lect, 'email'))) === quality;
-    return !paused && matches && !guestWasSentEdm(guest, edm.id);
+    return !paused && matches && !guestWasSentEdm(guest, edm);
   });
 
   await publishRsvpContext(cms, context.eventId, context.list, edm, candidates);
@@ -1071,7 +1075,7 @@ async function autoSendEdm(request: Request, cms: CmsClient, views: Fetcher, env
     const paused = truthyAttr(guest.lect, 'not_send');
     const matches = qualityDelivery(qualityRecords.get(qualityEmail(attr(guest.lect, 'email'))), emailQuality(attr(guest.lect, 'email'))) === quality;
     // Auto-send never re-sends — the per-guest button does that explicitly.
-    if (paused || !matches || guestWasSentEdm(guest, edm.id)) {
+    if (paused || !matches || guestWasSentEdm(guest, edm)) {
       skipped++;
       continue;
     }
@@ -1097,16 +1101,16 @@ async function previewGuestEdm(
   listId: number,
   guestId: number,
   publish: boolean,
-  edmId?: number | null,
+  edmRef?: number | string | null,
 ): Promise<Response> {
   const context = await guestListContext(cms, listId);
   if (!context) return new Response('not found', { status: 404 });
   // Response-history links pin the EDM that produced that RSVP. The ordinary
   // guest-list Preview action continues to use the list's selected EDM.
-  const edm = edmId ? await cms.get(edmId) : await resolveListEdm(cms, context.list);
+  const edm = edmRef ? await cms.get(edmRef) : await resolveListEdm(cms, context.list);
   if (!edm || edm.page_type !== 'edm') return new Response('No EDM is linked to this guest list.', { status: 404 });
   const guest = await cms.get(guestId);
-  if (guest.page_type !== 'guest' || pointer(guest.lect, 'mail_list') !== String(listId)) return new Response('not found', { status: 404 });
+  if (guest.page_type !== 'guest' || !(await cms.pointsTo(guest, 'mail_list', listId))) return new Response('not found', { status: 404 });
   // The button's initial POST publishes the public RSVP context. A browser
   // reload may arrive as GET, which must remain read-only while rendering the
   // same guest-specific preview.
@@ -1119,7 +1123,7 @@ async function previewGuestEdm(
 
 async function updateGuestStatus(request: Request, cms: CmsClient, listId: number, guestId: number): Promise<Response> {
   const guest = await cms.get(guestId);
-  if (guest.page_type !== 'guest' || pointer(guest.lect, 'mail_list') !== String(listId)) return new Response('not found', { status: 404 });
+  if (guest.page_type !== 'guest' || !(await cms.pointsTo(guest, 'mail_list', listId))) return new Response('not found', { status: 404 });
   const form = await request.formData();
   const returnTo = safeAdminReturn(formText(form, 'return_to')) || `${ADMIN_BASE}/rsvp/${listId}`;
   const status = normalizeStatus(formText(form, 'status'));
@@ -1145,7 +1149,7 @@ async function updateGuestStatus(request: Request, cms: CmsClient, listId: numbe
 
 async function updateGuestColor(request: Request, cms: CmsClient, listId: number, guestId: number): Promise<Response> {
   const guest = await cms.get(guestId);
-  if (guest.page_type !== 'guest' || pointer(guest.lect, 'mail_list') !== String(listId)) return new Response('not found', { status: 404 });
+  if (guest.page_type !== 'guest' || !(await cms.pointsTo(guest, 'mail_list', listId))) return new Response('not found', { status: 404 });
   const form = await request.formData();
   const returnTo = safeAdminReturn(formText(form, 'return_to')) || `${ADMIN_BASE}/rsvp/${listId}`;
   const color = normalizeAssignableColor(formText(form, 'color'));
@@ -1170,7 +1174,7 @@ async function updateGuestColor(request: Request, cms: CmsClient, listId: number
 
 async function checkInGuest(request: Request, cms: CmsClient, listId: number, guestId: number): Promise<Response> {
   const guest = await cms.get(guestId);
-  if (guest.page_type !== 'guest' || pointer(guest.lect, 'mail_list') !== String(listId)) return new Response('not found', { status: 404 });
+  if (guest.page_type !== 'guest' || !(await cms.pointsTo(guest, 'mail_list', listId))) return new Response('not found', { status: 404 });
   const form = await request.formData();
   const returnTo = safeAdminReturn(formText(form, 'return_to')) || `${ADMIN_BASE}/rsvp/${listId}`;
   if (guestAttendance(guest.lect).mainCheckedIn) return redirect(returnTo);
@@ -1190,7 +1194,7 @@ async function ensureGuestCheckedIn(cms: CmsClient, guest: CmsPage, message: str
 
 async function pairGuestQrCode(request: Request, cms: CmsClient, listId: number, guestId: number): Promise<Response> {
   const guest = await cms.get(guestId);
-  if (guest.page_type !== 'guest' || pointer(guest.lect, 'mail_list') !== String(listId)) return new Response('not found', { status: 404 });
+  if (guest.page_type !== 'guest' || !(await cms.pointsTo(guest, 'mail_list', listId))) return new Response('not found', { status: 404 });
   const form = await request.formData();
   const returnTo = safeAdminReturn(formText(form, 'return_to')) || `${ADMIN_BASE}/rsvp/${listId}/guests/${guestId}/qrcode`;
   const pairedQrCode = firstFormText(form, ['paired_qrcode', 'paired_qr_code', 'badge_qrcode', 'badge_qr_code', 'qrcode', 'code']);
@@ -1217,16 +1221,16 @@ async function pairGuestQrCode(request: Request, cms: CmsClient, listId: number,
 async function moveGuest(request: Request, cms: CmsClient, listId: number, guestId: number): Promise<Response> {
   const context = await guestListContext(cms, listId);
   const guest = await cms.get(guestId);
-  if (!context || guest.page_type !== 'guest' || pointer(guest.lect, 'mail_list') !== String(listId)) return new Response('not found', { status: 404 });
+  if (!context || guest.page_type !== 'guest' || !(await cms.pointsTo(guest, 'mail_list', listId))) return new Response('not found', { status: 404 });
 
   const form = await request.formData();
-  const targetId = pageId(form.get('target_mail_list'));
+  const targetId = await cms.idOf(form.get('target_mail_list'));
   if (!targetId || targetId === listId) return redirect(guestEditHref(guestId, listId));
 
   const target = await cms.get(targetId);
   // Only allow moves within the same event, so a guest never leaves its event.
   // The list's event is its `event` pointer (not parent page).
-  if (target.page_type !== 'mail_list' || (context.eventId && pointer(target.lect, 'event') !== String(context.eventId))) {
+  if (target.page_type !== 'mail_list' || (context.eventId && !(await cms.pointsTo(target, 'event', context.eventId)))) {
     return new Response('not found', { status: 404 });
   }
 
@@ -1313,12 +1317,12 @@ export function contactToGuestFields(contact: Pick<CmsPage, 'lect'>): ContactFie
  * no contact link or the contact can't be read.
  */
 async function applyContactToGuest(cms: CmsClient, guest: CmsPage): Promise<boolean> {
-  const contactId = pageId(guestContactId(guest));
-  if (!contactId) return false;
+  const contactRef = pageRef(guestContactId(guest));
+  if (!contactRef) return false;
 
   let contact: CmsPage;
   try {
-    contact = await cms.get(contactId);
+    contact = await cms.get(contactRef);
   } catch (error) {
     if (error instanceof CmsApiError && (error.status === 404 || error.status === 403)) return false;
     throw error;
@@ -1330,7 +1334,7 @@ async function applyContactToGuest(cms: CmsClient, guest: CmsPage): Promise<bool
   const log = {
     status: attr(guest.lect, 'status') || 'to be invited',
     date: new Date().toISOString(),
-    message: `Updated from contact database (Contact ID: ${contactId})`,
+    message: `Updated from contact database (Contact ID: ${contact.id})`,
   };
 
   await cms.update(guest.id, {
@@ -1393,7 +1397,7 @@ async function listContactsBrowser(
     removeAction: `${ADMIN_BASE}/rsvp/${listId}/contacts/remove`,
     rows: contacts.map((contact) => {
       const fields = contactToGuestFields(contact);
-      const inList = membership.contactIds.has(String(contact.id))
+      const inList = membership.contactIds.has(String(contact.id)) || membership.contactIds.has(contact.uuid)
         || (canRevealPii && fields.email !== '' && membership.emails.has(fields.email.toLowerCase()));
       return {
         id: contact.id,
@@ -1429,7 +1433,7 @@ async function addContactsToList(request: Request, cms: CmsClient, listId: numbe
   if (!context) return new Response('not found', { status: 404 });
   const form = await request.formData();
   const q = formText(form, 'q');
-  const ids = form.getAll('contact_ids').map((value) => pageId(value)).filter((id): id is number => id !== null).slice(0, 200);
+  const ids = form.getAll('contact_ids').map((value) => pageRef(value)).filter((ref) => ref !== null).slice(0, 200);
   const membership = await listMembership(cms, listId);
 
   const creates: CmsPageInput[] = [];
@@ -1447,6 +1451,11 @@ async function addContactsToList(request: Request, cms: CmsClient, listId: numbe
       throw error;
     }
     if (contact.page_type !== 'contact') continue;
+    // The guest may name this contact by its other name.
+    if (membership.contactIds.has(String(contact.id)) || membership.contactIds.has(contact.uuid)) {
+      skipped += 1;
+      continue;
+    }
     if (isHiddenPerson(contact) || membership.hidden) {
       return redirect(`${ADMIN_BASE}/rsvp/${listId}/contacts?q=${encodeURIComponent(q)}&flash=${encodeURIComponent(`No guests were added: the CMS hides names and emails of contacts or guests from the Events plugin. ${SHOW_PEOPLE}`)}`);
     }
@@ -1490,9 +1499,13 @@ async function removeContactsFromList(request: Request, cms: CmsClient, listId: 
   const q = formText(form, 'q');
   const ids = new Set(form.getAll('contact_ids').map((value) => String(value)));
   const guests = await cms.listAll('guest', { pointer: { key: 'mail_list', value: listId } });
+  // A guest may name the contact by uuid, so the selected contacts are read for both names.
+  const selected = guests.some((guest) => isUuid(guestContactId(guest)))
+    ? await contactsByRef(cms, [...ids], 'id,uuid,page_type')
+    : new Map<string, CmsPage>();
   const removable = guests.filter((guest) => {
     const contactId = guestContactId(guest);
-    return contactId && ids.has(contactId);
+    return contactId && (ids.has(contactId) || selected.has(contactId));
   });
 
   await chargeCreditAction(cms, 'remove_contact_guests', removable.length, {
@@ -1511,7 +1524,7 @@ async function removeContactsFromList(request: Request, cms: CmsClient, listId: 
 /** POST handler: refresh one guest from its linked contact. */
 async function updateGuestFromContact(cms: CmsClient, listId: number, guestId: number): Promise<Response> {
   const guest = await cms.get(guestId);
-  if (guest.page_type !== 'guest' || pointer(guest.lect, 'mail_list') !== String(listId)) return new Response('not found', { status: 404 });
+  if (guest.page_type !== 'guest' || !(await cms.pointsTo(guest, 'mail_list', listId))) return new Response('not found', { status: 404 });
   await chargeCreditAction(cms, 'sync_guest_from_contact', 1, { entityType: 'guest', entityId: guestId });
   await applyContactToGuest(cms, guest);
   return redirect(guestEditHref(guestId, listId));
@@ -1622,7 +1635,7 @@ function plusGuestTicketSvg(
 async function guestQrTicket(cms: CmsClient, listId: number, guestId: number): Promise<GuestQrTicket | null> {
   const context = await guestListContext(cms, listId);
   const guest = await cms.get(guestId);
-  if (!context || guest.page_type !== 'guest' || pointer(guest.lect, 'mail_list') !== String(listId)) return null;
+  if (!context || guest.page_type !== 'guest' || !(await cms.pointsTo(guest, 'mail_list', listId))) return null;
   return buildGuestQrTicket(context, guest, listId);
 }
 
@@ -1678,11 +1691,11 @@ export async function reorderGuestLists(request: Request, cms: CmsClient, eventI
 
   await chargeCreditAction(cms, 'reorder_event_guest_lists', 1, { entityType: 'event', entityId: eventId });
   for (const item of body.reorder) {
-    const id = pageId(item.id);
+    const id = await cms.idOf(item.id);
     const weight = Number(item.weight);
     if (!id || !Number.isFinite(weight)) continue;
     const list = await cms.get(id);
-    if (list.page_type === 'mail_list' && pointer(list.lect, 'event') === String(eventId)) await cms.update(id, { weight });
+    if (list.page_type === 'mail_list' && await cms.pointsTo(list, 'event', eventId)) await cms.update(id, { weight });
   }
   return Response.json({ success: true });
 }
@@ -1694,11 +1707,11 @@ async function reorderGuests(request: Request, cms: CmsClient, listId: number): 
 
   await chargeCreditAction(cms, 'reorder_guest_list_guests', 1, { entityType: 'mail_list', entityId: listId });
   for (const item of body.reorder) {
-    const id = pageId(item.id);
+    const id = await cms.idOf(item.id);
     const weight = Number(item.weight);
     if (!id || !Number.isFinite(weight)) continue;
     const guest = await cms.get(id);
-    if (guest.page_type === 'guest' && pointer(guest.lect, 'mail_list') === String(listId)) await cms.update(id, { weight });
+    if (guest.page_type === 'guest' && await cms.pointsTo(guest, 'mail_list', listId)) await cms.update(id, { weight });
   }
   return Response.json({ success: true });
 }
@@ -1952,11 +1965,13 @@ export async function confirmEventGuestImport(request: Request, cms: CmsClient, 
 
   const pass = new ImportPass(startedAt);
   let existingGuestsByList: Map<string, CmsPage[]>;
+  let contactNames: Map<string, CmsPage>;
   try {
     const matchedLists = groups
       .map((group) => listByName.get(eventImportListKey(group.listName)))
       .filter((list): list is CmsPage => Boolean(list));
     existingGuestsByList = await guestsByMailList(cms, matchedLists);
+    contactNames = await importContactNames(cms, groups.flatMap((group) => group.guests), [...existingGuestsByList.values()].flat());
   } catch (error) {
     if (!isSubrequestLimitError(error)) throw error;
     pass.capped = true;
@@ -1973,7 +1988,7 @@ export async function confirmEventGuestImport(request: Request, cms: CmsClient, 
   }
   for (const group of groups) {
     const list = listByName.get(eventImportListKey(group.listName));
-    classifyImport(group.guests, list ? existingGuestsByList.get(String(list.id)) ?? [] : [], eventId, list?.id ?? 0);
+    classifyImport(group.guests, list ? existingGuestsByList.get(String(list.id)) ?? [] : [], eventId, list?.id ?? 0, contactNames);
   }
   let remaining = 0; // rows with pending writes in groups this pass classified
   let pendingGroups = 0; // groups this pass never got to
@@ -2006,7 +2021,7 @@ export async function confirmEventGuestImport(request: Request, cms: CmsClient, 
       continue;
     }
 
-    const plan = classifyImport(group.guests, existingGuests, eventId, list.id);
+    const plan = classifyImport(group.guests, existingGuests, eventId, list.id, contactNames);
     const creates = mode !== 'update_only' ? plan.create : [];
     const updates = mode !== 'new_only' ? plan.update : [];
     let applied;
@@ -2091,12 +2106,13 @@ async function eventImportPreview(cms: CmsClient, eventId: number, groups: Event
     .map((group) => listByName.get(eventImportListKey(group.listName)))
     .filter((list): list is CmsPage => Boolean(list));
   const existingGuestsByList = await guestsByMailList(cms, matchedLists);
+  const contactNames = await importContactNames(cms, groups.flatMap((group) => group.guests), [...existingGuestsByList.values()].flat());
   const preview: EventImportPreview = { total: 0, newCount: 0, updateCount: 0, unchangedCount: 0, newListCount: 0, groups: [] };
 
   for (const group of groups) {
     const list = listByName.get(eventImportListKey(group.listName));
     const existingGuests = list ? existingGuestsByList.get(String(list.id)) ?? [] : [];
-    const { rows } = classifyImport(group.guests, existingGuests, eventId, list?.id ?? 0);
+    const { rows } = classifyImport(group.guests, existingGuests, eventId, list?.id ?? 0, contactNames);
     if (!list) preview.newListCount += 1;
 
     const newCount = rows.filter((row) => row.state === 'new').length;
@@ -2386,7 +2402,7 @@ function diffGuest(guest: IncomingGuest, existing: CmsPage): { lect: Record<stri
  * idempotent even when the source has duplicate emails (which create one guest
  * per row on the first import).
  */
-function classifyImport(incoming: IncomingGuest[], existingGuests: CmsPage[], eventId: number | null, listId: number): ImportPlan {
+function classifyImport(incoming: IncomingGuest[], existingGuests: CmsPage[], eventId: number | null, listId: number, contacts?: Map<string, CmsPage>): ImportPlan {
   const existingByKey = new Map<string, CmsPage[]>();
   for (const guest of existingGuests) {
     const values = guestValues(guest);
@@ -2399,7 +2415,7 @@ function classifyImport(incoming: IncomingGuest[], existingGuests: CmsPage[], ev
   const create: CmsPageInput[] = [];
   const update: ImportPlan['update'] = [];
   validateSourceNumbers(incoming);
-  const explicitMatch = guestIdentityMatcher(existingGuests);
+  const explicitMatch = guestIdentityMatcher(existingGuests, contacts);
   const hidden = existingGuests.some(isHiddenPerson);
   const used = new Set<number>();
   const rows = incoming.map((guest): ImportRow => {
@@ -2676,7 +2692,7 @@ async function previewImportGuests(request: Request, cms: CmsClient, views: Fetc
   }
 
   const existingGuests = await cms.listAll('guest', { pointer: { key: 'mail_list', value: listId } });
-  const plan = classifyImport(incoming, existingGuests, context.eventId, listId);
+  const plan = classifyImport(incoming, existingGuests, context.eventId, listId, await importContactNames(cms, incoming, existingGuests));
 
   return adminView(views, `Preview import — ${context.list.name}`, 'guest-import-preview', {
     eventName: context.event?.name ?? 'Event',
@@ -2758,7 +2774,7 @@ async function confirmImportGuests(request: Request, cms: CmsClient, views: Fetc
   if (!incoming.length) return redirect(`${ADMIN_BASE}/rsvp/${listId}/import`);
 
   const existingGuests = await cms.listAll('guest', { pointer: { key: 'mail_list', value: listId } });
-  const plan = classifyImport(incoming, existingGuests, context.eventId, listId);
+  const plan = classifyImport(incoming, existingGuests, context.eventId, listId, await importContactNames(cms, incoming, existingGuests));
   const creates = mode !== 'update_only' ? plan.create : [];
   const updates = mode !== 'new_only' ? plan.update : [];
 
@@ -3059,7 +3075,7 @@ async function guestListContext(cms: CmsClient, listId: number, includeLiveStatu
   const list = includeLiveStatus ? await cms.getWithLiveStatus(listId) : await cms.get(listId);
   if (list.page_type !== 'mail_list') return null;
   // A list groups under its event by the `event` pointer, not its parent page.
-  const eventId = pageId(pointer(list.lect, 'event'));
+  const eventId = await cms.idOf(pointer(list.lect, 'event'));
   if (!eventId) return { list, event: null, eventId: null };
   try {
     const event = await cms.get(eventId);
@@ -3084,11 +3100,11 @@ function guestListRow(list: CmsPage, event?: CmsPage, access?: EventAdminAccess)
   };
 }
 
-function guestEditHref(guestId: number, listId: number, returnTo = `${ADMIN_BASE}/rsvp/${listId}`): string {
+function guestEditHref(guestId: number | string, listId: number, returnTo = `${ADMIN_BASE}/rsvp/${listId}`): string {
   return `/admin/pages/${guestId}/edit?return_to=${encodeURIComponent(returnTo)}`;
 }
 
-function guestRow(guest: CmsPage, listId: number, edmId: number | null, customField?: AdminCustomField | null, returnTo = '', searchQuery = '', access?: EventAdminAccess, readOnly = false, qualityRecord?: CmsPage): Record<string, unknown> {
+function guestRow(guest: CmsPage, listId: number, edm: CmsPage | null, customField?: AdminCustomField | null, returnTo = '', searchQuery = '', access?: EventAdminAccess, readOnly = false, qualityRecord?: CmsPage): Record<string, unknown> {
   const canEdit = (access?.canEdit ?? true) && !readOnly;
   const canCheckIn = (access?.canCheckIn ?? true) && !readOnly;
   const canManageEmail = (access?.canManageEmail ?? true) && !readOnly;
@@ -3110,7 +3126,7 @@ function guestRow(guest: CmsPage, listId: number, edmId: number | null, customFi
   return {
     ...values,
     id: guest.id,
-    hasEdm: edmId !== null,
+    hasEdm: edm !== null,
     returnTo,
     canEdit,
     canCheckIn,
@@ -3135,9 +3151,9 @@ function guestRow(guest: CmsPage, listId: number, edmId: number | null, customFi
     isGood: quality === 'good',
     isRisky: quality === 'risky',
     notSend: truthyAttr(guest.lect, 'not_send'),
-    sent: edmId ? guestWasSentEdm(guest, edmId) : false,
+    sent: edm ? guestWasSentEdm(guest, edm) : false,
     sendAction: canManageEmail && canRevealPii ? `${ADMIN_BASE}/rsvp/${listId}/guests/${guest.id}/send` : '',
-    rsvpLinkAction: canManageEmail && canRevealPii && edmId ? `${ADMIN_BASE}/rsvp/${listId}/guests/${guest.id}/rsvp-link` : '',
+    rsvpLinkAction: canManageEmail && canRevealPii && edm ? `${ADMIN_BASE}/rsvp/${listId}/guests/${guest.id}/rsvp-link` : '',
     previewAction: canManageEmail && canRevealPii ? `${ADMIN_BASE}/rsvp/${listId}/guests/${guest.id}/preview` : '',
   };
 }
@@ -3435,7 +3451,7 @@ function guestActivity(
   const responseActivity = items(guest.lect, 'response')
     .filter(hasActivityContent)
     .map((entry) => {
-      const responseSection = activityResponseSection(entry, responseCustomSections, matchedResponseSections);
+      const responseSection = activityResponseSection(entry, responseCustomSections, matchedResponseSections, edmPages);
       return {
         kind: 'response',
         label: 'Response',
@@ -3475,11 +3491,13 @@ function activityResponseSection(
   entry: Record<string, unknown>,
   sections: ResponseCustomSection[],
   matched: Set<ResponseCustomSection>,
+  edmPages: Map<string, CmsPage>,
 ): ResponseCustomSection | undefined {
   const available = sections.filter((section) => !matched.has(section));
   const responseRef = String(entry._ref ?? '').trim();
   const date = String(entry.date ?? '').trim();
-  const edmId = String(entry.edm_id ?? entry.edm ?? '').trim();
+  const edmRef = String(entry.edm_id ?? entry.edm ?? '').trim();
+  const edmId = String(edmPages.get(edmRef)?.id ?? edmRef);
   let section = responseRef ? available.find((candidate) => candidate.responseRef === responseRef) : undefined;
   if (!section && date) section = available.find((candidate) => candidate.submittedAt === date);
   if (!section && edmId) {
@@ -3541,6 +3559,7 @@ function responseSubmittedAt(page: CmsPage): string {
   return attr(page.lect, 'submitted_at').trim() || String(page.created_at ?? '');
 }
 
+/** The eDMs that this guest's responses and sent emails name, under both of their names. */
 async function guestEdms(cms: CmsClient, guest: CmsPage, responsePages: CmsPage[] = []): Promise<Map<string, CmsPage>> {
   const latestResponse = guest.lect.latest_response;
   const responseIds = latestResponse && typeof latestResponse === 'object' && !Array.isArray(latestResponse)
@@ -3548,14 +3567,15 @@ async function guestEdms(cms: CmsClient, guest: CmsPage, responsePages: CmsPage[
     : [];
   const submittedIds = responsePages.map((page) => attr(page.lect, 'edm_id').trim());
   const sentIds = (Array.isArray(guest.lect.sent_edm) ? guest.lect.sent_edm : []).map(sentEdmId);
-  const ids = [...new Set([...responseIds, ...submittedIds, ...sentIds].filter((id) => /^\d+$/.test(id)))];
+  const ids = [...new Set([...responseIds, ...submittedIds, ...sentIds].filter(namesPage))];
   const pages = new Map<string, CmsPage>();
   await Promise.all(ids.map(async (id) => {
     try {
-      const edm = await cms.get(Number(id));
-      if (edm.page_type === 'edm') pages.set(id, edm);
+      const edm = await cms.get(id);
+      if (edm.page_type === 'edm') pages.set(id, edm).set(String(edm.id), edm).set(edm.uuid, edm);
     } catch (error) {
-      if (!(error instanceof CmsApiError && error.status === 404)) throw error;
+      // An older CMS answers 400 to a uuid.
+      if (!(error instanceof CmsApiError && (error.status === 404 || error.status === 400))) throw error;
     }
   }));
   return pages;
@@ -3598,11 +3618,12 @@ function withRefillControls(sections: ResponseCustomSection[], openScopes: Set<s
   });
 }
 
-/** eDM scopes the guest's `refill` rows currently re-open. */
-export function openRefillScopes(lect: Record<string, unknown>): Set<string> {
+/** eDM scopes the guest's `refill` rows currently re-open. A known eDM is named by its id. */
+export function openRefillScopes(lect: Record<string, unknown>, edmPages: Map<string, CmsPage>): Set<string> {
   return new Set(
     items(lect, 'refill')
       .map((entry) => String(entry.edm ?? '').trim())
+      .map((scope) => String(edmPages.get(scope)?.id ?? scope))
       .filter((scope) => scope !== ''),
   );
 }
@@ -3628,8 +3649,9 @@ function responsePageSection(
   listId: number,
   guestId: number,
 ): ResponseCustomSection {
-  const edmId = attr(page.lect, 'edm_id').trim();
-  const edm = edmPages.get(edmId);
+  const edmRef = attr(page.lect, 'edm_id').trim();
+  const edm = edmPages.get(edmRef);
+  const edmId = String(edm?.id ?? edmRef);
   const labels = responseCustomLabels(edm);
   const answers = page.lect.answers && typeof page.lect.answers === 'object' && !Array.isArray(page.lect.answers)
     ? page.lect.answers as Record<string, unknown>
@@ -3665,10 +3687,11 @@ function guestResponseCustomSections(
 
   return Object.entries(latestResponse as Record<string, unknown>)
     .filter(([id]) => id !== 'admin')
-    .map(([id, value]) => {
+    .map(([ref, value]) => {
       if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
       const record = value as Record<string, unknown>;
-      const edm = edmPages.get(id);
+      const edm = edmPages.get(ref);
+      const id = String(edm?.id ?? ref);
       const labels = responseCustomLabels(edm);
       const fields = Object.entries(record)
         .filter(([key, answer]) => isResponseCustomKey(key) && String(answer ?? '').trim() !== '')
@@ -3676,16 +3699,16 @@ function guestResponseCustomSections(
           label: labels.get(key) ?? responseCustomLabel(key),
           value: String(answer).trim(),
         }));
-      if (!fields.length && !/^\d+$/.test(id)) return null;
+      if (!fields.length && !namesPage(id)) return null;
       return {
         edmId: id,
-        name: edm?.name ?? (/^\d+$/.test(id) ? `EDM ${id}` : 'Response'),
+        name: edm?.name ?? (namesPage(id) ? `EDM ${id}` : 'Response'),
         previewHref: responseGuestPreviewHref(listId, guest.id, edm),
         hasFields: fields.length > 0,
         responseRef: String(record._ref ?? '').trim(),
         submittedAt: String(record.submitted_at ?? '').trim(),
         fields,
-        refillScope: /^\d+$/.test(id) ? id : DEFAULT_REFILL_SCOPE,
+        refillScope: namesPage(id) ? id : DEFAULT_REFILL_SCOPE,
         showRefill: false,
         refillOpen: false,
         refillField: '',
@@ -4049,6 +4072,11 @@ function normalizeStatus(value: string | null): GuestStatus | null {
   return (GUEST_STATUSES as readonly string[]).includes(normalized) ? normalized as GuestStatus : null;
 }
 
+/** A key of `latest_response` that names an eDM, unlike `latest` and `admin`. */
+function namesPage(value: string): boolean {
+  return /^\d+$/.test(value) || isUuid(value);
+}
+
 function pageId(value: unknown): number | null {
   const id = typeof value === 'number' ? value : Number(value);
   return Number.isInteger(id) && id > 0 ? id : null;
@@ -4182,16 +4210,34 @@ function guestUploadCsv(sheets: ImportSheet[], multiList: boolean): string {
   return objectsCsv(rows);
 }
 
+/** Reads contacts by id or uuid, in batches. Each is found under both names. */
+async function contactsByRef(cms: CmsClient, refs: string[], fields = ''): Promise<Map<string, CmsPage>> {
+  const contacts: CmsPage[] = [];
+  for (const batch of chunks(refs, 100)) {
+    const params = new URLSearchParams({ page_type: 'contact', ids: batch.join(','), limit: String(batch.length), ...(fields ? { fields } : {}) });
+    const { pages } = await cms.request<{ pages: CmsPage[] }>('GET', `/pages?${params}`);
+    contacts.push(...pages.filter(contact => contact.page_type === 'contact'));
+  }
+  return byRef(contacts);
+}
+
+/**
+ * The import rows' contacts under both names, when some rows or guests name a contact
+ * by id and others by uuid. Otherwise the values match as they are, and nothing is read.
+ */
+async function importContactNames(cms: CmsClient, incoming: IncomingGuest[], existing: CmsPage[]): Promise<Map<string, CmsPage>> {
+  const refs = [...new Set(incoming.map(guest => guest.values.contact).filter(namesPage))];
+  const all = [...refs, ...existing.map(guestContactId).filter(namesPage)];
+  const uuids = all.filter((ref) => isUuid(ref)).length;
+  if (uuids === 0 || uuids === all.length) return new Map();
+  return contactsByRef(cms, refs, 'id,uuid,page_type');
+}
+
 async function resolveImportContacts(cms: CmsClient, incoming: IncomingGuest[], validate = true): Promise<IncomingGuest[]> {
   if (validate) validateSourceNumbers(incoming);
   const ids = [...new Set(incoming.filter(guest => !guest.name && guest.values.contact).map(guest => guest.values.contact))];
-  const contacts = new Map<string, CmsPage>();
-  for (const batch of chunks(ids, 100)) {
-    if (batch.some(id => !/^[1-9]\d*$/.test(id))) throw new ImportValidationError('Invalid contact ID in guest import.');
-    const params = new URLSearchParams({ page_type: 'contact', ids: batch.join(','), limit: String(batch.length) });
-    const { pages } = await cms.request<{ pages: CmsPage[] }>('GET', `/pages?${params}`);
-    for (const contact of pages) if (contact.page_type === 'contact') contacts.set(String(contact.id), contact);
-  }
+  if (ids.some(id => !/^[1-9]\d*$/.test(id) && !isUuid(id))) throw new ImportValidationError('Invalid contact ID in guest import.');
+  const contacts = await contactsByRef(cms, ids);
   return incoming.map(guest => {
     if (guest.name || !guest.values.contact) return guest;
     const contact = contacts.get(guest.values.contact);

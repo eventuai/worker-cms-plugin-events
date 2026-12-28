@@ -72,6 +72,7 @@
   "editViews": ["edm", "guest"],
   "newViews": ["event"],
   "contentTypes": {
+    "submissionTypes": ["rsvp_response", "rsvp_registration"],
     "readTypes": ["contact", "email_quality"],
     "writeTypes": ["contact"],
     "publishLect": {

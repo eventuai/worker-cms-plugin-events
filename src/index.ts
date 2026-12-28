@@ -38,6 +38,7 @@ import {
   type GuestListSummary,
 } from './cms';
 import { signPayload, verifyPayload } from './crypto';
+import { isUuid } from './page-ref';
 import type { AttachmentCache } from './edm-attachments';
 import { deliverQueuedEmail, dispatchDueMailLists, emailSendRate, handleEdmAdmin, handleEdmEditView, type EdmEnv, type EmailDelivery } from './edm';
 import { handleLabelsAdmin } from './labels';
@@ -316,8 +317,6 @@ interface CmsHookPayload {
 
 async function handleCreateHook(payload: unknown, env: PluginEnv): Promise<void> {
   const hook = payload as CmsHookPayload;
-  const pageId = parseHookPageId(hook?.page?.id);
-  if (pageId == null) return;
 
   // Backwards compatibility while hosts that still emit `create` for ingested
   // rows are upgraded to the dedicated `submission` hook.
@@ -328,7 +327,9 @@ async function handleCreateHook(payload: unknown, env: PluginEnv): Promise<void>
 
   if (hook?.page?.page_type !== 'event') return;
   try {
-    await createSampleEdmsForEvent(new CmsClient(env), pageId);
+    const cms = new CmsClient(env);
+    const eventId = await cms.idOf(hook.page.id);
+    if (eventId) await createSampleEdmsForEvent(cms, eventId);
   } catch (error) {
     console.error('[events-suite] create hook sample EDM creation failed', error);
   }
@@ -337,21 +338,16 @@ async function handleCreateHook(payload: unknown, env: PluginEnv): Promise<void>
 async function handleSubmissionHook(payload: unknown, env: PluginEnv): Promise<void> {
   const hook = payload as CmsHookPayload;
   if (hook?.page?.page_type !== 'rsvp_response') return;
-  const pageId = parseHookPageId(hook.page.id);
-  if (pageId == null) return;
 
   // Apply an ingested public RSVP response to its guest. Other generic
   // submission types are intentionally ignored by the events plugin.
   try {
-    await applyResponsePage(new CmsClient(env), pageId);
+    const cms = new CmsClient(env);
+    const responseId = await cms.idOf(hook.page.id);
+    if (responseId) await applyResponsePage(cms, responseId);
   } catch (error) {
     console.error('[events-suite] submission hook response apply failed', error);
   }
-}
-
-function parseHookPageId(value: number | string | undefined): number | null {
-  const id = typeof value === 'number' ? value : Number.parseInt(String(value ?? ''), 10);
-  return Number.isFinite(id) && id > 0 ? id : null;
 }
 
 function placeholderQrSvg(views: Fetcher, data: string): Promise<string> {
@@ -460,7 +456,8 @@ async function handleAdmin(request: Request, env: PluginEnv, url: URL, ctx?: Exe
       return await createEventFromForm(request, cms);
     }
 
-    const eventId = segments[1] ? Number(segments[1]) : null;
+    const eventId = await cms.idOf(segments[1]);
+    if (!eventId && isUuid(segments[1])) return new Response('not found', { status: 404 });
     const sub = segments[2] ?? '';
 
     // Archived event trees remain browsable, exportable and restorable, but
@@ -526,7 +523,7 @@ async function handleAdmin(request: Request, env: PluginEnv, url: URL, ctx?: Exe
       if (request.method === 'POST') {
         if (!access.canEdit) return forbidden();
         if (segments[3] === 'pull') return await pullSubmissions(cms, eventId);
-        const registrationId = segments[3] ? Number(segments[3]) : null;
+        const registrationId = await cms.idOf(segments[3]);
         if (registrationId && segments[4] === 'convert') return await convertRegistration(cms, eventId, registrationId);
         if (registrationId && segments[4] === 'discard') return await discardRegistration(cms, eventId, registrationId);
         return new Response('not found', { status: 404 });

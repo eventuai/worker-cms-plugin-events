@@ -31,13 +31,16 @@ export function validateSourceNumbers(guests: GuestImportIdentity[]): void {
  * Explicit identities must agree. Source numbers are unique only inside this list.
  * The guest ID is checked first: it is unique, so it settles a row even when a
  * guest number or Source No. is (wrongly) shared by several stored guests.
+ * `contacts` holds the contacts that are named by id in one place and by uuid in another.
  */
-export function guestIdentityMatcher(existing: CmsPage[]): (guest: GuestImportIdentity) => CmsPage | undefined {
+export function guestIdentityMatcher(existing: CmsPage[], contacts = new Map<string, CmsPage>()): (guest: GuestImportIdentity) => CmsPage | undefined {
+  // One name for a contact, so that its id and its uuid match.
+  const contactName = (value: string) => String(contacts.get(value)?.id ?? value);
   const getters = [
     (page: CmsPage) => String(page.id),
     (page: CmsPage) => storedSourceNo(page.lect),
     (page: CmsPage) => attr(page.lect, 'no'),
-    (page: CmsPage) => String((page.lect._pointers as Record<string, unknown> | undefined)?.contact || page.lect.contact_id || ''),
+    (page: CmsPage) => contactName(String((page.lect._pointers as Record<string, unknown> | undefined)?.contact || page.lect.contact_id || '')),
   ];
   const indexes = getters.map(get => {
     const index = new Map<string, CmsPage[]>();
@@ -46,7 +49,7 @@ export function guestIdentityMatcher(existing: CmsPage[]): (guest: GuestImportId
   });
   return guest => {
     const source = incomingSourceNo(guest);
-    const contact = guest.values.contact;
+    const contact = contactName(guest.values.contact ?? '');
     const selectors: Array<[string, string]> = [
       ['guest ID', guest.id ? String(guest.id) : ''],
       ['Source No.', source],

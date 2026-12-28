@@ -1,3 +1,5 @@
+import { pageRef } from './cms';
+
 export interface PlusGuestAnswer {
   label: string;
   value: string;
@@ -212,7 +214,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 export interface MaterializedCompanionLink {
-  guestId: number;
+  /** The companion's id or uuid, as stored. */
+  guestId: number | string;
   sourceKey: string;
   name: string;
   organization: string;
@@ -221,9 +224,9 @@ export interface MaterializedCompanionLink {
 export function materializedCompanionLinks(lect: Record<string, unknown>): MaterializedCompanionLink[] {
   if (!Array.isArray(lect.companion_links)) return [];
   return lect.companion_links.filter(isRecord).map((link) => ({
-    guestId: Number(link.guest_id),
+    guestId: pageRef(link.guest_id) ?? 0,
     sourceKey: String(link.source_key ?? ''),
     name: String(link.name ?? ''),
     organization: String(link.organization ?? ''),
-  })).filter((link) => Number.isInteger(link.guestId) && link.guestId > 0 && link.sourceKey);
+  })).filter((link) => link.guestId && link.sourceKey);
 }

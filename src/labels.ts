@@ -1,4 +1,5 @@
-import { CMS_BATCH_WEIGHT_ACTION, CmsClient, attr, compareByWeightThenName, listByEvent, localized, pointer, type CmsPage } from './cms';
+import { CMS_BATCH_WEIGHT_ACTION, CmsClient, attr, compareByWeightThenName, listByEvent, localized, pageRef, pointer, type CmsPage } from './cms';
+import { byRef } from './page-ref';
 import { compactCheckinCode } from './crypto';
 import { adminView } from './templates/views';
 import { redirect } from '@lionrockjs/worker-cms-plugin';
@@ -30,7 +31,7 @@ export async function handleLabelsAdmin(
     return newLabelForm(views, event, url, jsonOnly);
   }
 
-  const labelId = pageId(segments[0]);
+  const labelId = await cms.idOf(segments[0]);
   if (!labelId) return new Response('not found', { status: 404 });
   if (segments[1] === 'delete' && request.method === 'POST') return deleteLabel(cms, event, labelId);
   if (request.method === 'POST') return saveLabel(request, cms, event, labelId);
@@ -138,10 +139,9 @@ async function labelEditor(
   // Keep the preview picker in the same admin-controlled order as the event
   // dashboard (page weight, then name).
   const guestLists = (await listByEvent(cms, 'mail_list', event.id)).sort(compareByWeightThenName);
-  const listId = pageId(url.searchParams.get('list'));
-  const selectedList = listId ? guestLists.find((list) => list.id === listId) : undefined;
+  const listsByRef = byRef(guestLists);
+  const selectedList = listsByRef.get(url.searchParams.get('list') ?? '');
   const q = (url.searchParams.get('q') ?? '').trim();
-  const listNames = new Map(guestLists.map((list) => [list.id, list.name]));
 
   // The guest dropdown is fed either by a text search across the whole event
   // (name/email/organization — the host q matches name, slug and lect, and
@@ -158,7 +158,7 @@ async function labelEditor(
       q,
     })).sort(compareByWeightThenName);
     for (const guest of matches) {
-      const listName = listNames.get(guestMailListId(guest) ?? -1);
+      const listName = listsByRef.get(guestListRef(guest))?.name;
       if (!listName) continue;
       searchMatches.push(guest);
       guests.push({ id: guest.id, name: `${guest.name} — ${listName}` });
@@ -180,13 +180,12 @@ async function labelEditor(
 
   // Selection is resolved by id (not dropdown membership) so a guest picked
   // from search results keeps working after the query text changes.
-  const guestId = pageId(url.searchParams.get('guest'));
+  const guestId = await cms.idOf(url.searchParams.get('guest'));
   let selectedGuest: CmsPage | undefined;
   let guestList: CmsPage | undefined;
   if (guestId) {
     const guest = await cms.get(guestId);
-    const guestListId = guestMailListId(guest);
-    const list = guest.page_type === 'guest' ? guestLists.find((candidate) => candidate.id === guestListId) : undefined;
+    const list = guest.page_type === 'guest' ? listsByRef.get(guestListRef(guest)) : undefined;
     if (list) {
       selectedGuest = guest;
       guestList = list;
@@ -196,7 +195,7 @@ async function labelEditor(
   // visible feedback is the dropdown placeholder, which reads as "no result".
   if (!selectedGuest && searchMatches.length) {
     const first = searchMatches[0];
-    guestList = guestLists.find((candidate) => candidate.id === guestMailListId(first));
+    guestList = listsByRef.get(guestListRef(first));
     if (guestList) selectedGuest = first;
   }
 
@@ -237,8 +236,8 @@ async function labelEditor(
 function labelQuery(form: FormData): string {
   const params = new URLSearchParams();
   const q = typeof form.get('q') === 'string' ? String(form.get('q')).trim() : '';
-  const list = pageId(form.get('list'));
-  const guest = pageId(form.get('guest'));
+  const list = pageRef(form.get('list'));
+  const guest = pageRef(form.get('guest'));
   if (q) params.set('q', q);
   if (list) params.set('list', String(list));
   if (guest) params.set('guest', String(guest));
@@ -363,17 +362,12 @@ function clampMm(value: string, fallback: number): number {
   return Math.min(210, Math.max(10, Math.round(parsed)));
 }
 
-function pageId(value: unknown): number | null {
-  const id = typeof value === 'number' ? value : Number(value);
-  return Number.isInteger(id) && id > 0 ? id : null;
-}
-
 /**
- * The guest's list: the `mail_list` pointer wins (moving a guest between
+ * What names the guest's list: the `mail_list` pointer wins (moving a guest between
  * lists only rewrites the pointer), page_id covers legacy rows without one.
  */
-function guestMailListId(guest: CmsPage): number | null {
-  return pageId(pointer(guest.lect, 'mail_list')) ?? pageId(guest.page_id);
+function guestListRef(guest: CmsPage): string {
+  return pointer(guest.lect, 'mail_list') || String(guest.page_id);
 }
 
 function text(form: FormData, key: string): string {
