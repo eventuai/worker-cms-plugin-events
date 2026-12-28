@@ -31,6 +31,7 @@ import {
   type CmsCreditShortfall,
   type CmsCreditsInfo,
 } from '@lionrockjs/worker-cms-plugin-decorator-credits';
+import { compactCheckinCode, guestCheckinCode } from './crypto';
 import { isUuid, PageRefClient } from './page-ref';
 import { plusGuestDetails } from './plus-guests';
 
@@ -170,7 +171,8 @@ export class CmsClient extends PageRefClient {
   private actingUserId: string | null = null;
   private actingToken: string | null = null;
 
-  constructor(env: CmsClientEnv) {
+  /** `SIGN_KEY` signs what guests get: links and printed codes. */
+  constructor(private readonly env: CmsClientEnv & { SIGN_KEY?: string }) {
     super({
       cmsUrl: env.CMS_URL,
       pluginSecret: env.PLUGIN_SECRET,
@@ -181,6 +183,15 @@ export class CmsClient extends PageRefClient {
     });
     this.link = { base: (env.CMS_URL ?? '').replace(/\/+$/, ''), secret: env.PLUGIN_SECRET ?? '' };
     return withCredits(this);
+  }
+
+  /** The check-in code to print for a guest, or for the plus guest at this index. */
+  async checkinCode(listId: number, guest: Pick<CmsPage, 'id' | 'uuid'>, plusGuestIndex?: number): Promise<string> {
+    const uuid = isUuid(guest.uuid) ? guest.uuid : await this.refOf(guest.id);
+    const signKey = this.env.SIGN_KEY || this.env.PLUGIN_SECRET;
+    return signKey && isUuid(uuid) && await this.takesUuids()
+      ? guestCheckinCode(signKey, uuid, plusGuestIndex)
+      : compactCheckinCode(listId, guest.id, plusGuestIndex);
   }
 
   /**

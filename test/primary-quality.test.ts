@@ -18,6 +18,7 @@ function setup() {
   const updates: Array<{ id: number; input: { lect: Record<string, unknown> } }> = [];
   const mock = {
     idOf: CmsClient.prototype.idOf,
+    takesUuids: async () => false,
     get: vi.fn(async (id: number) => pages.find(page => page.id === id)!),
     listAll: vi.fn(async (type: string) => type === 'mail_list' ? [list, otherList] : pages.filter(p => p.page_type === 'guest')),
     list: vi.fn(async () => ({ pages: [primary, guest], total: 60 })),

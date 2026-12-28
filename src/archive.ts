@@ -38,7 +38,7 @@ import {
   type CmsPageInput,
 } from './cms';
 import { contactToGuestFields, guestContactId, guestMatchKey } from './rsvp';
-import { byRef, refersTo } from './page-ref';
+import { byRef, nameOf, refersTo } from './page-ref';
 import { adminView } from './templates/views';
 import { redirect } from '@lionrockjs/worker-cms-plugin';
 
@@ -593,6 +593,7 @@ async function reconcileGuests(
   }
 
   const mutations: ArchiveMutation[] = [];
+  const uuids = await cms.takesUuids();
   const mergedAt = new Date().toISOString();
   for (const [contactId, rows] of rowsByContact) {
     const contact = contacts.byId.get(contactId);
@@ -616,7 +617,7 @@ async function reconcileGuests(
         id: row.guest.id,
         lect: {
           contact_merged_at: mergedAt,
-          _pointers: { ...(row.guest.lect._pointers as Record<string, unknown> ?? {}), contact: contactId },
+          _pointers: { ...(row.guest.lect._pointers as Record<string, unknown> ?? {}), contact: nameOf(contact, uuids) },
         },
         versionAction: 'archive-contact-link',
         kind: 'guest',
@@ -671,7 +672,7 @@ function eventHistoryEntry(event: CmsPage, row: ArchiveRow): Record<string, unkn
     group_rsvp: attr(guest.lect, 'plus_guests') || '0',
     remark,
     _ref: guest.uuid,
-    // <guest list>/<guest>: the contacts plugin links its event history to it.
+    // <guest list>/<guest>: the contacts plugin links its event history to it, and reads only ids.
     _guest: `${row.listId}/${guest.id}`,
   };
 }

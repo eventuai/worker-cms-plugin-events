@@ -1,4 +1,5 @@
 import { attr, type CmsClient, type CmsPage, listByEvent } from './cms';
+import { nameOf } from './page-ref';
 import { clientViewResponse } from './templates/views';
 import { redirect } from '@lionrockjs/worker-cms-plugin';
 
@@ -158,7 +159,7 @@ async function createSampleEdmsForPage(cms: CmsClient, event: CmsPage, options: 
   if (!options.force && attr(event.lect, SAMPLE_EDMS_SEEDED) === 'yes') return;
 
   const useCase = attr(event.lect, 'event_use_case');
-  const samples = sampleEdmsForUseCase(event, useCase);
+  const samples = sampleEdmsForUseCase(event, useCase, nameOf(event, await cms.takesUuids()));
   if (samples.length === 0) return;
 
   const existing = await listByEvent(cms, 'edm', event.id);
@@ -173,10 +174,10 @@ async function createSampleEdmsForPage(cms: CmsClient, event: CmsPage, options: 
   }
 }
 
-function sampleEdmsForUseCase(event: CmsPage, useCase: string): Array<{ kind: string; name: string; lect: Record<string, unknown> }> {
+function sampleEdmsForUseCase(event: CmsPage, useCase: string, eventRef: string): Array<{ kind: string; name: string; lect: Record<string, unknown> }> {
   const samples: Array<{ kind: string; name: string; lect: Record<string, unknown> }> = [];
-  if (createsRsvpSample(useCase)) samples.push(sampleRsvpEdm(event));
-  if (createsQrSample(useCase)) samples.push(sampleQrEdm(event));
+  if (createsRsvpSample(useCase)) samples.push(sampleRsvpEdm(event, eventRef));
+  if (createsQrSample(useCase)) samples.push(sampleQrEdm(event, eventRef));
   return samples;
 }
 
@@ -189,7 +190,7 @@ function createsQrSample(useCase: string): boolean {
   return new Set(['rsvp_qr_single', 'rsvp_plus_one', 'multi_session_labels', 'multi_session_rfid']).has(useCase);
 }
 
-function sampleRsvpEdm(event: CmsPage): { kind: string; name: string; lect: Record<string, unknown> } {
+function sampleRsvpEdm(event: CmsPage, eventRef: string): { kind: string; name: string; lect: Record<string, unknown> } {
   const name = RSVP_SAMPLE_NAME;
   return {
     kind: 'sample-rsvp',
@@ -209,12 +210,12 @@ function sampleRsvpEdm(event: CmsPage): { kind: string; name: string; lect: Reco
       decline_heading: { mis: 'Thank you for letting us know' },
       decline_body: { mis: 'We are sorry you cannot join us this time.' },
       quick_confirm: 'no',
-      _pointers: { event: String(event.id) },
+      _pointers: { event: eventRef },
     },
   };
 }
 
-function sampleQrEdm(event: CmsPage): { kind: string; name: string; lect: Record<string, unknown> } {
+function sampleQrEdm(event: CmsPage, eventRef: string): { kind: string; name: string; lect: Record<string, unknown> } {
   const name = QR_SAMPLE_NAME;
   return {
     kind: 'sample-qr',
@@ -229,7 +230,7 @@ function sampleQrEdm(event: CmsPage): { kind: string; name: string; lect: Record
         mis: 'Hi {{prefer_name||name}},<br><br>Your RSVP is confirmed. Please bring this QR code or code with you for check-in:<br><br><strong>{{qrcode||barcode||rsvp_code}}</strong>',
       },
       rsvp_button: { mis: 'View RSVP' },
-      _pointers: { event: String(event.id) },
+      _pointers: { event: eventRef },
     },
   };
 }

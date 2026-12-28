@@ -4,9 +4,9 @@ import { assistantCcEmails } from './contact-email';
 import { attachmentProblem, edmAttachments, loadAttachments, type AttachmentCache, type AttachmentFile, type EmailAttachment } from './edm-attachments';
 import { salutation } from './salutation';
 import { CmsApiError, CmsClient, attr, blocks, chargeCreditAction, SHOW_PEOPLE, isHiddenPerson, items, localized, pageRef, pointer, type CmsPage } from './cms';
-import { byRef, refersTo } from './page-ref';
+import { byRef, nameOf, refersTo } from './page-ref';
 import type { QueueProgress } from './edm-queue';
-import { compactCheckinCode, signPayload } from './crypto';
+import { signPayload } from './crypto';
 import { mjmlToHtml } from './mjml';
 import { qrSvg, qrTicketSvg } from './qr';
 import { sendViaSes, sesConfigured, type SesEnv } from './ses';
@@ -738,7 +738,7 @@ async function createEdm(request: Request, cms: CmsClient, views: Fetcher, jsonO
   const edm = await cms.create({
     page_type: 'edm',
     name,
-    lect: { _type: 'edm', name: { mis: name }, subject: { mis: name }, _pointers: { event: String(eventId) } },
+    lect: { _type: 'edm', name: { mis: name }, subject: { mis: name }, _pointers: { event: await cms.refOf(eventId) } },
   });
   return redirect(editorHref(edm.id));
 }
@@ -857,7 +857,7 @@ async function assignGuestList(request: Request, cms: CmsClient, views: Fetcher,
     note: `Assign EDM ${edmId}`,
   });
   await cms.update(list.id, {
-    lect: { ...list.lect, _pointers: { ...pointers(list), edm: String(edmId) } },
+    lect: { ...list.lect, _pointers: { ...pointers(list), edm: nameOf(edm, await cms.takesUuids()) } },
   });
   return redirect(editorHref(edmId));
 }
@@ -996,10 +996,11 @@ async function queueGuestList(cms: CmsClient, views: Fetcher, env: EdmEnv, edmId
 
   const contacts = truthyAttr(edm.lect, 'cc_enable') ? await ccContacts(cms, recipients) : new Map<string, CmsPage>();
   const deliveries: EmailDelivery[] = [];
+  const names = await linkNames(cms, eventId, listId, edm);
   for (const guest of recipients) {
     const recipient = attr(guest.lect, 'email');
-    const rsvpUrl = rsvpEnabled ? await guestRsvpUrl(env, eventId!, listId, guest, edmId) : '';
-    const tokenValues = await guestEmailTokens(env, eventId, listId, guest, rsvpUrl);
+    const rsvpUrl = rsvpEnabled ? await guestRsvpUrl(env, names, guest) : '';
+    const tokenValues = await guestEmailTokens(cms, env, names, guest, rsvpUrl);
     const html = applyGuestEmailTokens(
       rsvpEnabled ? htmlTemplate.replaceAll(RSVP_URL_PLACEHOLDER, rsvpUrl) : htmlTemplate,
       tokenValues,
@@ -1145,14 +1146,15 @@ export async function sendEdmToGuest(
   const recipient = attr(guest.lect, 'email');
   if (isHiddenPerson(guest)) throw new Error(HIDDEN_RECIPIENTS);
   if (!recipient || !isEmail(recipient)) throw new Error('Guest has no valid email address');
-  const rsvpUrl = eventId ? await guestRsvpUrl(env, eventId, listId, guest, edm.id) : '';
+  const names = await linkNames(cms, eventId, listId, edm);
+  const rsvpUrl = await guestRsvpUrl(env, names, guest);
   const language = attr(guest.lect, 'prefer_language') || undefined;
   const delivery = {
     ...await emailFor(views, edm, recipient, env, {
       rsvpUrl,
       server: env.PUBLIC_BASE_URL,
       language,
-      tokenValues: await guestEmailTokens(env, eventId, listId, guest, rsvpUrl),
+      tokenValues: await guestEmailTokens(cms, env, names, guest, rsvpUrl),
     }),
     ...await deliveryCcHeaders(cms, edm, guest),
     edmId: edm.id,
@@ -1165,6 +1167,7 @@ export async function sendEdmToGuest(
 
 /** Renders the EDM email HTML for one guest (preview), with their signed RSVP link. */
 export function previewEdmForGuest(
+  cms: CmsClient,
   views: Fetcher,
   env: EdmEnv,
   edm: CmsPage,
@@ -1174,7 +1177,8 @@ export function previewEdmForGuest(
 ): Promise<string> {
   const language = attr(guest.lect, 'prefer_language') || undefined;
   return (async () => {
-    const rsvpUrl = eventId ? await guestRsvpUrl(env, eventId, listId, guest, edm.id) : '';
+    const names = await linkNames(cms, eventId, listId, edm);
+    const rsvpUrl = await guestRsvpUrl(env, names, guest);
     return renderEmail(views, edm, env, {
       // A guest preview should still show the configured RSVP call-to-action
       // when this tenant has no public RSVP origin yet. The real send path
@@ -1182,7 +1186,7 @@ export function previewEdmForGuest(
       rsvpUrl: rsvpUrl || '#',
       server: env.PUBLIC_BASE_URL,
       language,
-      tokenValues: await guestEmailTokens(env, eventId, listId, guest, rsvpUrl),
+      tokenValues: await guestEmailTokens(cms, env, names, guest, rsvpUrl),
     });
   })();
 }
@@ -1290,9 +1294,9 @@ async function mjmlCacheKey(mjml: string): Promise<string> {
 }
 
 async function guestEmailTokens(
+  cms: CmsClient,
   env: EdmEnv,
-  eventId: number | null,
-  listId: number,
+  names: LinkNames,
   guest: CmsPage,
   rsvpUrl = '',
 ): Promise<Record<string, string>> {
@@ -1311,12 +1315,15 @@ async function guestEmailTokens(
   // tenant's worker-rsvp deployment), so a token minted for one CMS can never
   // verify on another tenant's public site.
   const signKey = env.SIGN_KEY || env.PLUGIN_SECRET;
-  const signature = eventId && signKey
-    ? await signPayload(signKey, `rsvp:${eventId}:${listId}:${guest.id}`)
+  // `view_id` and `sign` are for links that an eDM's author wrote by hand, with the
+  // event and list ids typed in. They stay with ids, or those links would break.
+  const signature = names.eventId && signKey
+    ? await signPayload(signKey, `rsvp:${names.eventId}:${names.listId}:${guest.id}`)
     : '';
+  const guestRef = nameOf(guest, names.uuids);
   const publicBase = (env.PUBLIC_BASE_URL ?? '').replace(/\/+$/, '');
   const unsubscribeUrl = publicBase && signKey
-    ? `${publicBase}/unsubscribe/${listId}/${guest.id}/${await signPayload(signKey, `unsub:${listId}:${guest.id}`)}`
+    ? `${publicBase}/unsubscribe/${names.list}/${guestRef}/${await signPayload(signKey, `unsub:${names.list}:${guestRef}`)}`
     : '';
   const tokens: Record<string, string> = {
     domain: publicBase.replace(/^https?:\/\//, ''),
@@ -1344,7 +1351,7 @@ async function guestEmailTokens(
     organization: attr(guest.lect, 'organization'),
     title: attr(guest.lect, 'job_title'),
     job_title: attr(guest.lect, 'job_title'),
-    ...await checkinQrTokens(env, listId, guest),
+    ...await checkinQrTokens(cms, env, names, guest),
   };
   for (const [key, value] of Object.entries(guest.lect)) {
     if ((typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') && tokens[key] === undefined) {
@@ -1355,31 +1362,31 @@ async function guestEmailTokens(
 }
 
 /**
- * QR data for per-guest EDM rendering. The image always contains the compact
- * Eventuai code; `checkin_url` remains a separate clickable fallback in email.
+ * QR data for per-guest EDM rendering. The image always contains the printed
+ * check-in code; `checkin_url` remains a separate clickable fallback in email.
  */
-async function checkinQrTokens(env: EdmEnv, listId: number, guest: CmsPage): Promise<Record<string, string>> {
+async function checkinQrTokens(cms: CmsClient, env: EdmEnv, names: LinkNames, guest: CmsPage): Promise<Record<string, string>> {
   const signKey = env.SIGN_KEY || env.PLUGIN_SECRET;
   if (!signKey) return { checkin_code: '', checkin_url: '', checkin_qr_src: '' };
 
-  const token = `${listId}.${guest.id}`;
-  const signature = await signPayload(signKey, token);
-  const code = compactCheckinCode(listId, guest.id);
+  const guestRef = nameOf(guest, names.uuids);
+  const signature = await signPayload(signKey, `${names.list}.${guestRef}`);
+  const code = await cms.checkinCode(names.listId, guest);
   const base = (env.CHECKIN_BASE_URL ?? '').replace(/\/+$/, '');
   const tenantSuffix = env.CMS_TENANT_REF ? `?t=${encodeURIComponent(env.CMS_TENANT_REF)}` : '';
-  const url = base ? `${base}/checkin/${listId}/${guest.id}/${signature}${tenantSuffix}` : '';
+  const url = base ? `${base}/checkin/${names.list}/${guestRef}/${signature}${tenantSuffix}` : '';
   return {
     checkin_code: code,
     checkin_url: url,
     checkin_qr_src: svgDataUrl(attr(guest.lect, 'qrcode_label').trim()
       ? qrTicketSvg(code, { name: guest.name, organization: qrCaption(guest.lect, null, '') })
       : qrSvg(code, { size: 240, margin: 1 })),
-    checkin_plus_qrs: plusGuestDetails(guest.lect).map(detail => {
-      const payload = compactCheckinCode(listId, guest.id, detail.index);
+    checkin_plus_qrs: (await Promise.all(plusGuestDetails(guest.lect).map(async (detail) => {
+      const payload = await cms.checkinCode(names.listId, guest, detail.index);
       const name = detail.name || `${guest.name} — Plus guest ${detail.number}`;
       const svg = qrTicketSvg(payload, { name, organization: qrCaption(guest.lect, detail.index, detail.organization || `#${detail.number}`) });
       return `<div style="text-align:center;margin-top:16px"><img src="${svgDataUrl(svg)}" alt="${escapeHtml(name)}" width="200" style="max-width:100%;height:auto" /></div>`;
-    }).join(''),
+    }))).join(''),
   };
 }
 
@@ -1513,6 +1520,26 @@ function edmRenderBlocks(
 /** Languages worker-rsvp accepts as a URL prefix (legacy parity — keep in sync with its RSVP_LANGUAGES). */
 const PUBLIC_RSVP_LANGUAGES = ['mis', 'en', 'zh-hant', 'zh-hans'];
 
+/** How a guest's links name the pages: by uuid, or by id on a CMS without uuids. */
+export interface LinkNames {
+  uuids: boolean;
+  eventId: number | null;
+  listId: number;
+  event: string;
+  list: string;
+  edm: string;
+}
+
+export async function linkNames(cms: CmsClient, eventId: number | null, listId: number, edm: CmsPage): Promise<LinkNames> {
+  const uuids = await cms.takesUuids();
+  return {
+    uuids, eventId, listId,
+    event: eventId ? await cms.refOf(eventId) : '',
+    list: await cms.refOf(listId),
+    edm: nameOf(edm, uuids),
+  };
+}
+
 /**
  * Signed public RSVP link for one guest, resolved by the worker-rsvp site
  * (PUBLIC_BASE_URL). The signature covers only `rsvp:event:list:guest` (so
@@ -1520,15 +1547,16 @@ const PUBLIC_RSVP_LANGUAGES = ['mis', 'en', 'zh-hant', 'zh-hans'];
  * prefix and the sending EDM as `?edm=`, which the form uses to pick its
  * `rsvp-*` blocks.
  */
-export async function guestRsvpUrl(env: EdmEnv, eventId: number, listId: number, guest: CmsPage, edmId?: number): Promise<string> {
+export async function guestRsvpUrl(env: EdmEnv, names: LinkNames, guest: CmsPage): Promise<string> {
   const signKey = env.SIGN_KEY || env.PLUGIN_SECRET;
-  if (!env.PUBLIC_BASE_URL || !signKey) return '';
-  const payload = `rsvp:${eventId}:${listId}:${guest.id}`;
+  if (!names.event || !env.PUBLIC_BASE_URL || !signKey) return '';
+  const path = [names.event, names.list, nameOf(guest, names.uuids)];
+  const payload = `rsvp:${path.join(':')}`;
   const signature = await signPayload(signKey, payload);
   const language = attr(guest.lect, 'prefer_language').toLowerCase();
   const prefix = PUBLIC_RSVP_LANGUAGES.includes(language) ? `/${language}` : '';
-  const suffix = edmId ? `?edm=${edmId}` : '';
-  return `${env.PUBLIC_BASE_URL.replace(/\/+$/, '')}${prefix}/rsvp/${eventId}/${listId}/${guest.id}/${signature}${suffix}`;
+  const suffix = names.edm ? `?edm=${names.edm}` : '';
+  return `${env.PUBLIC_BASE_URL.replace(/\/+$/, '')}${prefix}/rsvp/${path.join('/')}/${signature}${suffix}`;
 }
 
 /** Guest links (and the blast placeholder for them) always end in `?edm=…`. The

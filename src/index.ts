@@ -38,7 +38,7 @@ import {
   type GuestListSummary,
 } from './cms';
 import { signPayload, verifyPayload } from './crypto';
-import { isUuid } from './page-ref';
+import { isUuid, nameOf } from './page-ref';
 import type { AttachmentCache } from './edm-attachments';
 import { deliverQueuedEmail, dispatchDueMailLists, emailSendRate, handleEdmAdmin, handleEdmEditView, type EdmEnv, type EmailDelivery } from './edm';
 import { handleLabelsAdmin } from './labels';
@@ -751,9 +751,9 @@ async function duplicateEvent(request: Request, cms: CmsClient, eventId: number,
   }
 
   if (request.headers.get('x-cms-background-job') === '1') {
-    await duplicateEventRelations(cms, eventId, copy.id, scope);
+    await duplicateEventRelations(cms, eventId, copy, scope);
   } else {
-    const pending = runBackground(ctx, `duplicate event ${eventId}`, () => duplicateEventRelations(cms, eventId, copy.id, scope));
+    const pending = runBackground(ctx, `duplicate event ${eventId}`, () => duplicateEventRelations(cms, eventId, copy, scope));
     if (pending) await pending;
   }
 
@@ -763,8 +763,10 @@ async function duplicateEvent(request: Request, cms: CmsClient, eventId: number,
   return redirect(withFlash(`${ADMIN_BASE}/events/${copy.id}`, message));
 }
 
-async function duplicateEventRelations(cms: CmsClient, eventId: number, copyId: number, scope: DuplicateScope): Promise<void> {
+async function duplicateEventRelations(cms: CmsClient, eventId: number, copy: CmsPage, scope: DuplicateScope): Promise<void> {
   if (scope === 'event') return;
+  const uuids = await cms.takesUuids();
+  const event = nameOf(copy, uuids);
 
   // Skip the auto-managed adhoc list — the copy grows its own on first view.
   const lists = (await listByEvent(cms, 'mail_list', eventId)).filter((list) => !isAdhocList(list));
@@ -775,7 +777,7 @@ async function duplicateEventRelations(cms: CmsClient, eventId: number, copyId: 
       page_type: 'mail_list',
       name: list.name,
       weight: list.weight,
-      lect: { ...list.lect, _pointers: { event: String(copyId) } },
+      lect: { ...list.lect, _pointers: { event } },
     });
     if (scope === 'guests') {
       // Clone the source list's guests server-side (they are its children via
@@ -791,7 +793,7 @@ async function duplicateEventRelations(cms: CmsClient, eventId: number, copyId: 
         targetPageId: newList.id,
         lect: {
           status: 'to be invited',
-          _pointers: { event: String(copyId), mail_list: String(newList.id) },
+          _pointers: { event, mail_list: nameOf(newList, uuids) },
         },
         dropLect: ['checkin', 'response'],
       });
@@ -1182,6 +1184,7 @@ async function adhocCheckinSubmit(cms: CmsClient, eventId: number, request: Requ
   if (event.page_type !== 'event') return new Response('not found', { status: 404 });
   if (isArchived(event.lect)) return archivedEventImmutable();
   const guestList = await ensureAdhocGuestList(cms, eventId, event);
+  const uuids = await cms.takesUuids();
   // Adhoc guests are confirmed and checked-in immediately, mirroring the legacy
   // Event.action_adhoc_checkin_post flow. Stored in the canonical lect shape so
   // the guest is fully editable in the CMS editor.
@@ -1201,7 +1204,7 @@ async function adhocCheckinSubmit(cms: CmsClient, eventId: number, request: Requ
       plus_guests: String(form.get('plus_guests') ?? '0'),
       status: 'confirmed',
       type: 'adhoc',
-      _pointers: { event: String(eventId), mail_list: String(guestList.id) },
+      _pointers: { event: nameOf(event, uuids), mail_list: nameOf(guestList, uuids) },
       response: [{ status: 'confirmed', date: now, message: 'adhoc guest added via admin panel' }],
       checkin: [{ status: 'checked-in', date: now, message: 'main attendee checked-in via admin panel' }],
     },

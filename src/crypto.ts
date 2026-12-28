@@ -17,7 +17,19 @@ export async function verifyPayload(secret: string, data: string, hexSignature: 
 }
 
 /**
- * Compact Eventuai check-in payload.
+ * The printed check-in code that names the guest by uuid, `EAU{uuid without
+ * hyphens}:{M|plus-index}:{signature}`. The signature is the first 16 hex digits of
+ * the HMAC of `checkin:{uuid}:{M|plus-index}`. Upper case keeps the QR code small.
+ * The check-in plugin reads it, and prints the same code on badges.
+ */
+export async function guestCheckinCode(secret: string, uuid: string, plusGuestIndex?: number): Promise<string> {
+  const marker = plusGuestIndex === undefined ? 'M' : String(plusGuestIndex);
+  const signature = (await signPayload(secret, `checkin:${uuid}:${marker}`)).slice(0, 16);
+  return `EAU${uuid.replaceAll('-', '')}:${marker}:${signature}`.toUpperCase();
+}
+
+/**
+ * Compact Eventuai check-in payload, for a CMS without uuids.
  *
  * Legacy used radix 32 (not radix 36) and stored the guest id as a possibly
  * signed delta from the list id. `M` identifies the main attendee; plus guests

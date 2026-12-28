@@ -2,7 +2,7 @@ import { adminView } from './templates/views';
 import { CmsClient, CmsApiError, attr, pointer, listByEvent, type CmsPage } from './cms';
 import { isArchived } from './archive';
 import { archivedEventImmutable } from './permissions';
-import { byRef, refersTo } from './page-ref';
+import { byRef, nameOf, refersTo } from './page-ref';
 import { materializedCompanionLinks } from './plus-guests';
 
 function primaryId(page: CmsPage): string { return String(pointer(page.lect, 'primary_guest') || attr(page.lect, 'primary_guest')).trim(); }
@@ -42,7 +42,8 @@ export async function primaryGuestWorkflow(request: Request, cms: CmsClient, vie
       // Avoid chains/cycles when assigning a guest who already has dependants.
       const dependants = await cms.listAll('guest', { pointer: { key: 'event', value: eventId } });
       if (dependants.some(page => refersTo(primaryId(page), guest)) || materializedCompanionLinks(guest.lect).length) return new Response('Unlink this guest’s companions before assigning a primary guest.', { status: 409 });
-      await cms.update(guestId, { lect: { _pointers: { ...(guest.lect._pointers as Record<string, unknown> || {}), primary_guest: String(targetId) }, primary_guest: String(targetId), primary_guest_name: target.name, parent: target.name } });
+      const targetName = nameOf(target, await cms.takesUuids());
+      await cms.update(guestId, { lect: { _pointers: { ...(guest.lect._pointers as Record<string, unknown> || {}), primary_guest: targetName }, primary_guest: targetName, primary_guest_name: target.name, parent: target.name } });
     } else {
       await cms.update(guestId, { lect: { _pointers: { ...(guest.lect._pointers as Record<string, unknown> || {}), primary_guest: '' }, primary_guest: '', primary_guest_name: '', parent: '' } });
     }

@@ -1,6 +1,5 @@
 import { CMS_BATCH_WEIGHT_ACTION, CmsClient, attr, compareByWeightThenName, listByEvent, localized, pageRef, pointer, type CmsPage } from './cms';
 import { byRef } from './page-ref';
-import { compactCheckinCode } from './crypto';
 import { adminView } from './templates/views';
 import { redirect } from '@lionrockjs/worker-cms-plugin';
 
@@ -171,11 +170,11 @@ async function labelEditor(
     // The legacy batch panel fetches tokens once per checked guest. We already
     // have the complete guest rows for this list, so embed the same token maps
     // and avoid an extra CMS round trip for every printed label.
-    batchGuests = pages.map((guest) => ({
+    batchGuests = await Promise.all(pages.map(async (guest) => ({
       id: guest.id,
       name: guest.name,
-      tokensJson: JSON.stringify(guestLabelTokens(guest, selectedList, event)),
-    }));
+      tokensJson: JSON.stringify(guestLabelTokens(guest, selectedList, event, await cms.checkinCode(selectedList.id, guest))),
+    })));
   }
 
   // Selection is resolved by id (not dropdown membership) so a guest picked
@@ -199,7 +198,7 @@ async function labelEditor(
     if (guestList) selectedGuest = first;
   }
 
-  const tokens = selectedGuest && guestList ? guestLabelTokens(selectedGuest, guestList, event) : {};
+  const tokens = selectedGuest && guestList ? guestLabelTokens(selectedGuest, guestList, event, await cms.checkinCode(guestList.id, selectedGuest)) : {};
 
   const selfHref = `${ADMIN_BASE}/events/${event.id}/labels/${labelId}`;
   return adminView(views, `${label.name} — label editor`, 'label-editor', {
@@ -250,7 +249,7 @@ function labelQuery(form: FormData): string {
  * `enrichLeadTokens`: every scalar guest attribute becomes a token, plus the
  * id/QR/preferred-language conveniences label designs already rely on.
  */
-export function guestLabelTokens(guest: CmsPage, list: CmsPage, event: CmsPage): Record<string, string> {
+export function guestLabelTokens(guest: CmsPage, list: CmsPage, event: CmsPage, checkinCode: string): Record<string, string> {
   const tokens: Record<string, string> = {};
   for (const [key, value] of Object.entries(guest.lect)) {
     if (key.startsWith('_')) continue;
@@ -272,14 +271,9 @@ export function guestLabelTokens(guest: CmsPage, list: CmsPage, event: CmsPage):
   tokens.event_id = String(event.id);
   tokens.event_slug = event.slug ?? '';
 
-  try {
-    const code = compactCheckinCode(list.id, guest.id);
-    tokens.checkin_qrcode = code;
-    tokens.checkin_qrcode_text = code;
-    tokens.checkin_qr_code_text = code;
-  } catch {
-    // Guests outside the legacy id scheme simply get no QR token.
-  }
+  tokens.checkin_qrcode = checkinCode;
+  tokens.checkin_qrcode_text = checkinCode;
+  tokens.checkin_qr_code_text = checkinCode;
 
   tokens.zh_name = tokens.zh_hans_name || tokens.zh_hant_name || '';
   const preferChinese = (tokens.prefer_language || '').toLowerCase().startsWith('zh');

@@ -78,6 +78,7 @@ describe('assistant CC transport', () => {
     await expect(deliveryCcHeaders(cms(), edm, { ...guest, lect: { ...guest.lect, contact_id: '200' } })).rejects.toThrow();
   });
   it('preserves CC through immediate binding and queue sends, with a display-name fallback', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('not found', { status: 404 })));
     const send = vi.fn(async () => undefined);
     const EMAIL = { send };
     await sendEdmToGuest(cms(), views, { EMAIL, EMAIL_FROM: 'events@example.com' }, edm, null, 8, guest);

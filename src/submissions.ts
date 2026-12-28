@@ -30,7 +30,7 @@ import {
   type CmsPage,
 } from './cms';
 import { qrCaption } from './qr-labels';
-import { isUuid, refersTo } from './page-ref';
+import { nameOf, refersTo } from './page-ref';
 import { materializedCompanionLinks, plusGuestDetails, type MaterializedCompanionLink, type PlusGuestDetail } from './plus-guests';
 import { ensureAdhocGuestList } from './rsvp';
 import { adminView } from './templates/views';
@@ -79,9 +79,10 @@ export async function applyResponsePage(cms: CmsClient, response: CmsPage | numb
     const answers = responseAnswers(page.lect.answers);
     const latestResponse = record(guest.lect.latest_response);
     const scope = await edmScope(cms, attr(page.lect, 'edm_id'));
-    let responseKey = scope;
+    // An answer keeps the key it has: the merge would leave the old key beside a new one.
+    let responseKey = await cms.refOf(scope);
     for (const key of Object.keys(latestResponse)) {
-      if (isUuid(key) && await edmScope(cms, key) === scope) responseKey = key;
+      if (key !== 'admin' && await edmScope(cms, key) === scope) responseKey = key;
     }
     // Match the legacy RSVP contract: keep a complete, EDM-scoped copy of
     // the submitted form on the guest, while exposing RSVP custom fields as
@@ -132,7 +133,7 @@ export async function applyResponsePage(cms: CmsClient, response: CmsPage | numb
     }
   }
 
-  await cms.update(page.id, { lect: { applied_at: now, applied_guest_id: String(guest.id) } });
+  await cms.update(page.id, { lect: { applied_at: now, applied_guest_id: nameOf(guest, await cms.takesUuids()) } });
   return 'applied';
 }
 
@@ -153,9 +154,8 @@ async function refillScopes(cms: CmsClient, lect: Record<string, unknown>): Prom
 
 /** The guest's `refill` rows minus the eDM this response just consumed. */
 async function closedRefill(cms: CmsClient, lect: Record<string, unknown>, consumed: string): Promise<Array<Record<string, string>>> {
-  return (await refillScopes(cms, lect))
-    .filter((scope) => scope !== consumed)
-    .map((scope) => ({ edm: scope }));
+  const open = (await refillScopes(cms, lect)).filter((scope) => scope !== consumed);
+  return Promise.all(open.map(async (scope) => ({ edm: await cms.refOf(scope) })));
 }
 
 interface CompanionSyncResult {
@@ -187,7 +187,12 @@ async function syncRsvpCompanions(
     return { anonymousCount, links: materializedCompanionLinks(primary.lect) };
   }
 
-  const eventId = pointerValue(primary.lect, 'event');
+  const uuids = await cms.takesUuids();
+  const pointers = {
+    event: await cms.refOf(pointerValue(primary.lect, 'event')),
+    mail_list: await cms.refOf(listId),
+    primary_guest: nameOf(primary, uuids),
+  };
   const guests = await cms.listAll('guest', { parentId: listId });
   const linked = guests.filter((guest) => refersTo(primaryGuestId(guest), primary));
   const links: MaterializedCompanionLink[] = [];
@@ -198,11 +203,11 @@ async function syncRsvpCompanions(
     const existing = linked.find((guest) => !used.has(guest.id) && attr(guest.lect, 'companion_slot') === detail.sourceKey)
       ?? linked.find((guest) => !used.has(guest.id) && guest.name.trim().toLocaleLowerCase() === normalizedName);
     const child = existing
-      ? await updateCompanionGuest(cms, existing, primary, detail, responseRef, status, submittedAt, listId, eventId)
-      : await createCompanionGuest(cms, primary, detail, responseRef, status, submittedAt, listId, eventId);
+      ? await updateCompanionGuest(cms, existing, primary, detail, responseRef, status, submittedAt, pointers)
+      : await createCompanionGuest(cms, primary, detail, responseRef, status, submittedAt, listId, pointers);
     used.add(child.id);
     links.push({
-      guestId: child.id,
+      guestId: uuids ? nameOf(child, uuids) : child.id,
       sourceKey: detail.sourceKey,
       name: detail.name,
       organization: detail.organization,
@@ -215,7 +220,7 @@ async function syncRsvpCompanions(
   for (const child of linked) {
     if (used.has(child.id) || attr(child.lect, 'companion_managed') === 'rsvp') continue;
     links.push({
-      guestId: child.id,
+      guestId: uuids ? nameOf(child, uuids) : child.id,
       sourceKey: attr(child.lect, 'companion_slot') || `manual-${child.id}`,
       name: child.name,
       organization: attr(child.lect, 'organization'),
@@ -232,7 +237,7 @@ async function createCompanionGuest(
   status: string,
   submittedAt: string,
   listId: number,
-  eventId: string,
+  pointers: CompanionPointers,
 ): Promise<CmsPage> {
   return cms.create({
     page_type: 'guest',
@@ -240,7 +245,7 @@ async function createCompanionGuest(
     name: detail.name,
     slug: guestSlug(),
     lect: {
-      ...companionLect(primary, detail, responseRef, status, submittedAt, listId, eventId, []),
+      ...companionLect(primary, detail, responseRef, status, submittedAt, pointers, []),
       ...(qrCaption(primary.lect, detail.index, '') ? { qrcode_label: qrCaption(primary.lect, detail.index, '') } : {}),
     },
   });
@@ -254,15 +259,16 @@ async function updateCompanionGuest(
   responseRef: string,
   status: string,
   submittedAt: string,
-  listId: number,
-  eventId: string,
+  pointers: CompanionPointers,
 ): Promise<CmsPage> {
   const history = realEntries(items(child.lect, 'response'));
   return cms.update(child.id, {
     name: detail.name,
-    lect: companionLect(primary, detail, responseRef, status, submittedAt, listId, eventId, history),
+    lect: companionLect(primary, detail, responseRef, status, submittedAt, pointers, history),
   });
 }
+
+type CompanionPointers = { event: string; mail_list: string; primary_guest: string };
 
 function companionLect(
   primary: CmsPage,
@@ -270,8 +276,7 @@ function companionLect(
   responseRef: string,
   status: string,
   submittedAt: string,
-  listId: number,
-  eventId: string,
+  { event, ...pointers }: CompanionPointers,
   history: Array<Record<string, unknown>>,
 ): Record<string, unknown> {
   const response = history.some((entry) => entry._ref === responseRef)
@@ -284,12 +289,8 @@ function companionLect(
     }];
   return {
     _type: 'guest',
-    _pointers: {
-      ...(eventId ? { event: eventId } : {}),
-      mail_list: String(listId),
-      primary_guest: String(primary.id),
-    },
-    primary_guest: String(primary.id),
+    _pointers: { ...(event ? { event } : {}), ...pointers },
+    primary_guest: pointers.primary_guest,
     primary_guest_name: primary.name,
     companion_slot: detail.sourceKey,
     companion_managed: 'rsvp',
@@ -454,9 +455,10 @@ export async function convertRegistration(cms: CmsClient, eventId: number, regis
   );
 
   let outcome: ConvertOutcome = 'already_converted';
-  let guestId: number;
+  const uuids = await cms.takesUuids();
+  let guestRef: string;
   if (existing) {
-    guestId = existing.id;
+    guestRef = nameOf(existing, uuids);
     outcome = 'linked_existing';
     await cms.update(existing.id, {
       lect: {
@@ -487,18 +489,18 @@ export async function convertRegistration(cms: CmsClient, eventId: number, regis
         status: 'confirmed',
         type: 'adhoc',
         registration_ref: registration.uuid,
-        _pointers: { event: String(eventId), mail_list: String(list.id) },
+        _pointers: { event: await cms.refOf(eventId), mail_list: nameOf(list, uuids) },
         response: [{ status: 'confirmed', date: submittedAt, message: 'public registration', _ref: registration.uuid }],
         ...customAnswers,
         ...(Object.keys(answers).length > 0 ? { public_registration: answers } : {}),
       },
     });
-    guestId = created.id;
+    guestRef = nameOf(created, uuids);
     outcome = 'converted';
   }
 
   await cms.update(registration.id, {
-    lect: { converted_guest_id: String(guestId), converted_at: new Date().toISOString() },
+    lect: { converted_guest_id: guestRef, converted_at: new Date().toISOString() },
   });
   return redirectBack(
     eventId,

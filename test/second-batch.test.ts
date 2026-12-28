@@ -182,7 +182,7 @@ describe('custom QR captions', () => {
     const f = fixture();
     Object.assign(f.guest.lect, { qrcode_label: '主賓', plus_guests: '1', plus_one_qrcode: [{ label: '同行' }] });
     f.edm.lect._blocks = [{ _type: 'rsvp-qrcode' }];
-    const html = await previewEdmForGuest(views, env, f.edm, 7, 8, f.guest);
+    const html = await previewEdmForGuest(new CmsClient(env), views, env, f.edm, 7, 8, f.guest);
     const encoded = [...html.matchAll(/data:image\/svg\+xml;base64,([A-Za-z0-9+/=]+)/g)].map(match => new TextDecoder().decode(Uint8Array.from(atob(match[1]), char => char.charCodeAt(0))));
     expect(encoded.some(svg => svg.includes('主賓'))).toBe(true);
     expect(encoded.some(svg => svg.includes('同行'))).toBe(true);

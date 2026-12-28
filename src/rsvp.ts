@@ -28,9 +28,8 @@ import {
   type CmsPage,
   type CmsPageInput,
 } from './cms';
-import { compactCheckinCode } from './crypto';
 import { qrSvg, qrTicketSvg } from './qr';
-import { byRef, isUuid } from './page-ref';
+import { byRef, isUuid, nameOf } from './page-ref';
 import { materializedCompanionLinks, plusGuestDetails, type PlusGuestDetail } from './plus-guests';
 import {
   HIDDEN_RECIPIENTS,
@@ -38,6 +37,7 @@ import {
   emailQuality,
   guestWasSentEdm,
   guestRsvpUrl,
+  linkNames,
   previewEdmForGuest,
   publishRsvpContext,
   sendEdmToGuest,
@@ -243,6 +243,8 @@ interface ResponseCustomSection {
   refillOpen: boolean;
   /** Repeater row this eDM's checkbox posts, e.g. `.refill[0]@edm`. */
   refillField: string;
+  /** What the checkbox stores: the eDM's uuid or id, or a scope without an eDM. */
+  refillValue: string;
 }
 
 /** Refill scope for a response that carries no eDM id. */
@@ -556,11 +558,11 @@ export function isAdhocList(list: CmsPage): boolean {
   return list.name.trim().toLowerCase() === 'adhoc';
 }
 
-function createAdhocGuestList(cms: CmsClient, eventId: number): Promise<CmsPage> {
+async function createAdhocGuestList(cms: CmsClient, eventId: number): Promise<CmsPage> {
   return cms.create({
     page_type: 'mail_list',
     name: 'Adhoc',
-    lect: { _type: 'mail_list', name: { en: 'Adhoc' }, _pointers: { event: String(eventId) } },
+    lect: { _type: 'mail_list', name: { en: 'Adhoc' }, _pointers: { event: await cms.refOf(eventId) } },
   });
 }
 
@@ -640,7 +642,7 @@ async function createGuestList(request: Request, cms: CmsClient): Promise<Respon
     lect: {
       _type: 'mail_list',
       name: { en: name },
-      _pointers: { event: String(eventId) },
+      _pointers: { event: await cms.refOf(eventId) },
       allow_checkin: 'yes',
     },
   });
@@ -762,7 +764,8 @@ async function guestFormView(
   } = {},
 ): Promise<Response> {
   const values = guest ? guestValues(guest) : emptyGuestValues();
-  const inlineQrTicket = guest ? buildGuestQrTicket(context, guest, listId) : null;
+  const inlineQrTicket = guest ? await buildGuestQrTicket(cms, context, guest, listId) : null;
+  const uuids = await cms.takesUuids();
   const readOnly = eventIsArchived(context.event);
   const action = readOnly ? '' : options.action ?? (guest
     ? `${ADMIN_BASE}/rsvp/${listId}/guests/${guest.id}`
@@ -783,6 +786,7 @@ async function guestFormView(
   const responseCustomSections = withRefillControls(
     latestResponseSectionsByTitle(responseHistorySections),
     guest ? openRefillScopes(guest.lect, guestEdmPages) : new Set<string>(),
+    (scope) => { const edm = guestEdmPages.get(scope); return edm ? nameOf(edm, uuids) : scope; },
   );
   const activity = guest ? guestActivity(guest, guestEdmPages, responseHistorySections) : [];
   const plusGuests = guest ? plusGuestDetails(guest.lect).map(detail => ({ ...detail, qrLabel: attr(items(guest.lect, 'plus_one_qrcode')[detail.index] ?? {}, 'label') })) : [];
@@ -813,7 +817,7 @@ async function guestFormView(
     slug: options.slug ?? guest?.slug ?? '',
     weight: options.weight ?? guest?.weight ?? 0,
     pageId: listId,
-    eventId: context.eventId ?? '',
+    pointers: guestHome(uuids, context.list, context.event).pointers,
     language: options.language ?? 'mis',
     guest: values,
     detailFields: guestDetailFields(values, options.language ?? 'mis'),
@@ -858,7 +862,7 @@ async function createGuest(request: Request, cms: CmsClient, listId: number): Pr
   const context = await guestListContext(cms, listId);
   if (!context) return new Response('not found', { status: 404 });
   const form = await request.formData();
-  const input = guestInput(form, context.eventId, listId);
+  const input = guestInput(form, guestHome(await cms.takesUuids(), context.list, context.event));
   if (!input.name) return redirect(`${ADMIN_BASE}/rsvp/${listId}/guests/new`);
 
   applyAdminCustomResponse(input.lect, form, adminCustomFieldsForGuest(context.event, context.list));
@@ -927,7 +931,7 @@ async function recordSentEdm(cms: CmsClient, guest: CmsPage, edm: CmsPage): Prom
   const sent = Array.isArray(guest.lect.sent_edm) ? [...guest.lect.sent_edm] : [];
   const subject = localized(edm.lect, 'subject') || edm.name;
   sent.push({
-    edm: String(edm.id),
+    edm: nameOf(edm, await cms.takesUuids()),
     date: new Date().toISOString(),
     message: `email sent (${subject})`,
   });
@@ -953,7 +957,7 @@ async function setListEdm(request: Request, cms: CmsClient, listId: number): Pro
   // An unknown eDM must not clear the one that is set.
   if (!edmId && isUuid(form.get('edm_id'))) return new Response('not found', { status: 404 });
   const pointers = lectPointers(list);
-  if (edmId) pointers.edm = String(edmId);
+  if (edmId) pointers.edm = await cms.refOf(edmId);
   else pointers.edm = '';
   await chargeCreditAction(cms, 'assign_edm_to_guest_list', 1, {
     entityType: 'mail_list',
@@ -1006,7 +1010,7 @@ async function copyGuestRsvpLink(request: Request, cms: CmsClient, views: Fetche
     const edm = await resolveListEdm(cms, context.list);
     if (!edm) throw new Error('Select an EDM for this guest list first');
     const guest = await cms.get(guestId);
-    const link = await guestRsvpUrl(env, context.eventId, listId, guest, edm.id);
+    const link = await guestRsvpUrl(env, await linkNames(cms, context.eventId, listId, edm), guest);
     if (!link) throw new Error('Configure the public RSVP origin and signing key first');
     await publishRsvpContext(cms, context.eventId, context.list, edm, [guest]);
     const response = json
@@ -1115,7 +1119,7 @@ async function previewGuestEdm(
   // reload may arrive as GET, which must remain read-only while rendering the
   // same guest-specific preview.
   if (publish) await publishRsvpContext(cms, context.eventId, context.list, edm, [guest]);
-  const html = await previewEdmForGuest(views, env, edm, context.eventId, listId, guest);
+  const html = await previewEdmForGuest(cms, views, env, edm, context.eventId, listId, guest);
   return new Response(html, {
     headers: { 'content-type': 'text/html; charset=utf-8', 'x-cms-frame': '1' },
   });
@@ -1241,7 +1245,7 @@ async function moveGuest(request: Request, cms: CmsClient, listId: number, guest
   });
   await cms.update(guestId, {
     page_id: targetId,
-    lect: { _pointers: { ...(guest.lect._pointers as Record<string, unknown> ?? {}), mail_list: String(targetId) } },
+    lect: { _pointers: { ...(guest.lect._pointers as Record<string, unknown> ?? {}), mail_list: await cms.refOf(targetId) } },
   });
   return redirect(`${ADMIN_BASE}/rsvp/${targetId}`);
 }
@@ -1435,6 +1439,7 @@ async function addContactsToList(request: Request, cms: CmsClient, listId: numbe
   const q = formText(form, 'q');
   const ids = form.getAll('contact_ids').map((value) => pageRef(value)).filter((ref) => ref !== null).slice(0, 200);
   const membership = await listMembership(cms, listId);
+  const home = guestHome(await cms.takesUuids(), context.list, context.event);
 
   const creates: CmsPageInput[] = [];
   let skipped = 0;
@@ -1465,7 +1470,7 @@ async function addContactsToList(request: Request, cms: CmsClient, listId: numbe
       continue;
     }
     const fields = new Map<string, string>([
-      ['contact', String(contact.id)],
+      ['contact', nameOf(contact, home.uuids)],
       ['first_name', contactFields.first_name],
       ['last_name', contactFields.last_name],
       ['display_name', contactFields.display_name],
@@ -1481,7 +1486,7 @@ async function addContactsToList(request: Request, cms: CmsClient, listId: numbe
       ['status', 'to be invited'],
       ['plus_guests', '0'],
     ]);
-    creates.push(guestPageInput(contactFields.name || contact.name, fields, context.eventId, listId));
+    creates.push(guestPageInput(contactFields.name || contact.name, fields, home));
   }
 
   // Same chunking as the CSV import: keep each CMS batch light on subrequests.
@@ -1546,15 +1551,14 @@ async function updateAllGuestsFromContacts(cms: CmsClient, listId: number): Prom
 }
 
 /**
- * Renders a guest's check-in QR using the legacy compact Eventuai payload:
- * `EAI{list-base32}:{signed-guest-delta-base32}:{M|plus-index}:{sig-prefix}`.
+ * Renders a guest's check-in QR, see `CmsClient.checkinCode`.
  */
 async function guestQr(cms: CmsClient, views: Fetcher, listId: number, guestId: number, _qr: QrOptions, jsonOnly = false, access?: EventAdminAccess): Promise<Response> {
   const ticket = await guestQrTicket(cms, listId, guestId);
   if (!ticket) return new Response('not found', { status: 404 });
   const { context, guest, payload, values } = ticket;
   const readOnly = eventIsArchived(context.event);
-  const plusGuestQrs = plusGuestQrCodes(listId, guestId, ticket);
+  const plusGuestQrs = await plusGuestQrCodes(cms, listId, guestId, ticket);
   const linkedCompanionQrs = materializedCompanionLinks(guest.lect).map((companion) => ({
     ...companion,
     qrHref: `${ADMIN_BASE}/rsvp/${listId}/guests/${companion.guestId}/qrcode`,
@@ -1594,7 +1598,7 @@ async function plusGuestQrPng(cms: CmsClient, env: RsvpEnv, listId: number, gues
   if (!ticket) return new Response('not found', { status: 404 });
   const detail = plusGuestDetails(ticket.guest.lect)[index];
   if (!detail) return new Response('not found', { status: 404 });
-  const payload = compactCheckinCode(listId, guestId, index);
+  const payload = await cms.checkinCode(listId, ticket.guest, index);
   const svg = plusGuestTicketSvg(ticket, detail, payload);
   return qrTicketPng(env.BROWSER, svg, `guest-${guestId}-plus-${index + 1}-qrcode.png`);
 }
@@ -1636,12 +1640,12 @@ async function guestQrTicket(cms: CmsClient, listId: number, guestId: number): P
   const context = await guestListContext(cms, listId);
   const guest = await cms.get(guestId);
   if (!context || guest.page_type !== 'guest' || !(await cms.pointsTo(guest, 'mail_list', listId))) return null;
-  return buildGuestQrTicket(context, guest, listId);
+  return buildGuestQrTicket(cms, context, guest, listId);
 }
 
-function buildGuestQrTicket(context: GuestListContext, guest: CmsPage, listId: number): GuestQrTicket {
+async function buildGuestQrTicket(cms: CmsClient, context: GuestListContext, guest: CmsPage, listId: number): Promise<GuestQrTicket> {
   const values = guestValues(guest);
-  const payload = compactCheckinCode(listId, guest.id);
+  const payload = await cms.checkinCode(listId, guest);
   return {
     context,
     guest,
@@ -1657,15 +1661,16 @@ function buildGuestQrTicket(context: GuestListContext, guest: CmsPage, listId: n
   };
 }
 
-function plusGuestQrCodes(
+async function plusGuestQrCodes(
+  cms: CmsClient,
   listId: number,
   guestId: number,
   ticket: GuestQrTicket,
-): Array<{ label: string; organization: string; payload: string; qrSvg: string; pngSrc: string; filename: string }> {
+): Promise<Array<{ label: string; organization: string; payload: string; qrSvg: string; pngSrc: string; filename: string }>> {
   const rows: Array<{ label: string; organization: string; payload: string; qrSvg: string; pngSrc: string; filename: string }> = [];
   const { guest, values } = ticket;
   for (const detail of plusGuestDetails(guest.lect)) {
-    const payload = compactCheckinCode(listId, guestId, detail.index);
+    const payload = await cms.checkinCode(listId, guest, detail.index);
     const filename = `guest-${guestId}-plus-${detail.number}-qrcode.png`;
     const svg = plusGuestTicketSvg(ticket, detail, payload);
     rows.push({
@@ -1966,12 +1971,14 @@ export async function confirmEventGuestImport(request: Request, cms: CmsClient, 
   const pass = new ImportPass(startedAt);
   let existingGuestsByList: Map<string, CmsPage[]>;
   let contactNames: Map<string, CmsPage>;
+  let uuids: boolean;
   try {
+    uuids = await cms.takesUuids();
     const matchedLists = groups
       .map((group) => listByName.get(eventImportListKey(group.listName)))
       .filter((list): list is CmsPage => Boolean(list));
     existingGuestsByList = await guestsByMailList(cms, matchedLists);
-    contactNames = await importContactNames(cms, groups.flatMap((group) => group.guests), [...existingGuestsByList.values()].flat());
+    contactNames = await importContactNames(cms, groups.flatMap((group) => group.guests), [...existingGuestsByList.values()].flat(), uuids);
   } catch (error) {
     if (!isSubrequestLimitError(error)) throw error;
     pass.capped = true;
@@ -1988,7 +1995,7 @@ export async function confirmEventGuestImport(request: Request, cms: CmsClient, 
   }
   for (const group of groups) {
     const list = listByName.get(eventImportListKey(group.listName));
-    classifyImport(group.guests, list ? existingGuestsByList.get(String(list.id)) ?? [] : [], eventId, list?.id ?? 0, contactNames);
+    classifyImport(group.guests, list ? existingGuestsByList.get(String(list.id)) ?? [] : [], guestHome(uuids, list, event), contactNames);
   }
   let remaining = 0; // rows with pending writes in groups this pass classified
   let pendingGroups = 0; // groups this pass never got to
@@ -2009,7 +2016,7 @@ export async function confirmEventGuestImport(request: Request, cms: CmsClient, 
         list = await cms.create({
           page_type: 'mail_list',
           name: listName,
-          lect: { _type: 'mail_list', name: { en: listName }, _pointers: { event: String(eventId) } },
+          lect: { _type: 'mail_list', name: { en: listName }, _pointers: { event: nameOf(event, uuids) } },
         });
         pass.listsCreated += 1;
         listByName.set(eventImportListKey(group.listName), list);
@@ -2021,7 +2028,7 @@ export async function confirmEventGuestImport(request: Request, cms: CmsClient, 
       continue;
     }
 
-    const plan = classifyImport(group.guests, existingGuests, eventId, list.id, contactNames);
+    const plan = classifyImport(group.guests, existingGuests, guestHome(uuids, list, event), contactNames);
     const creates = mode !== 'update_only' ? plan.create : [];
     const updates = mode !== 'new_only' ? plan.update : [];
     let applied;
@@ -2112,7 +2119,7 @@ async function eventImportPreview(cms: CmsClient, eventId: number, groups: Event
   for (const group of groups) {
     const list = listByName.get(eventImportListKey(group.listName));
     const existingGuests = list ? existingGuestsByList.get(String(list.id)) ?? [] : [];
-    const { rows } = classifyImport(group.guests, existingGuests, eventId, list?.id ?? 0, contactNames);
+    const { rows } = classifyImport(group.guests, existingGuests, guestHome(false, list, null), contactNames);
     if (!list) preview.newListCount += 1;
 
     const newCount = rows.filter((row) => row.state === 'new').length;
@@ -2305,12 +2312,13 @@ export function guestMatchKey(name: string, email: string): string {
   return normalizedEmail ? `email:${normalizedEmail}` : `name:${normalizedName}`;
 }
 
-function incomingToCreateInput(guest: IncomingGuest, eventId: number | null, listId: number): CmsPageInput {
+function incomingToCreateInput(guest: IncomingGuest, home: GuestHome, contact: string): CmsPageInput {
   const fields = new Map(Object.entries(guest.createDefaults ?? {}));
   for (const [key, value] of Object.entries(guest.values)) if (value) fields.set(key, value);
+  if (contact) fields.set('contact', contact);
   if (!fields.get('plus_guests')) fields.set('plus_guests', '0');
   if (!fields.get('status')) fields.set('status', 'to be invited');
-  const input = guestPageInput(guest.name, fields, eventId, listId);
+  const input = guestPageInput(guest.name, fields, home);
   if (guest.id) input.id = guest.id;
   if (guest.checkin) input.lect = { ...input.lect, checkin: guest.checkin };
   if (guest.plusOneLabels) input.lect = { ...input.lect, plus_one_qrcode: guest.plusOneLabels.map((label) => ({ label })) };
@@ -2402,7 +2410,7 @@ function diffGuest(guest: IncomingGuest, existing: CmsPage): { lect: Record<stri
  * idempotent even when the source has duplicate emails (which create one guest
  * per row on the first import).
  */
-function classifyImport(incoming: IncomingGuest[], existingGuests: CmsPage[], eventId: number | null, listId: number, contacts?: Map<string, CmsPage>): ImportPlan {
+function classifyImport(incoming: IncomingGuest[], existingGuests: CmsPage[], home: GuestHome, contacts?: Map<string, CmsPage>): ImportPlan {
   const existingByKey = new Map<string, CmsPage[]>();
   for (const guest of existingGuests) {
     const values = guestValues(guest);
@@ -2422,6 +2430,8 @@ function classifyImport(incoming: IncomingGuest[], existingGuests: CmsPage[], ev
     const explicit = explicitMatch(guest);
     if (explicit && used.has(explicit.id)) throw new ImportValidationError(`Guest ${explicit.id} is identified by multiple import rows.`);
     const source = incomingSourceNo(guest);
+    const linked = contacts?.get(guest.values.contact);
+    const contact = linked && home.uuids ? nameOf(linked, true) : guest.values.contact;
     const email = guest.values.email || guest.createDefaults?.email || '';
     // A file exported while people were hidden holds `***`, which would match any hidden guest.
     if (!explicit && (isHiddenValue(guest.name) || isHiddenValue(email))) {
@@ -2435,7 +2445,7 @@ function classifyImport(incoming: IncomingGuest[], existingGuests: CmsPage[], ev
       if (hidden && !guest.id && !source && !guest.values.no && !guest.values.contact) {
         throw new ImportValidationError('The CMS hides guest names and emails from the Events plugin, so rows cannot be matched to the guests already on this list. Give every row a guest ID or a Source No., then import again.');
       }
-      const input = incomingToCreateInput(guest, eventId, listId);
+      const input = incomingToCreateInput(guest, home, contact);
       create.push(input);
       const changes: ImportRow['changes'] = [];
       const add = (label: string, value: string) => {
@@ -2467,8 +2477,8 @@ function classifyImport(incoming: IncomingGuest[], existingGuests: CmsPage[], ev
       changes.push({ label: 'Page name', from: match.name, to: guest.explicitName, add: false });
     }
     if (guest.values.contact && !guestContactId(match)) {
-      lect.contact_id = guest.values.contact;
-      lect._pointers = { ...(match.lect._pointers as Record<string, unknown> ?? {}), contact: guest.values.contact };
+      lect.contact_id = contact;
+      lect._pointers = { ...(match.lect._pointers as Record<string, unknown> ?? {}), contact };
       changes.push({ label: 'Contact', from: '', to: guest.values.contact, add: true });
     }
     if (changes.length) update.push({ id: match.id, ...(renamed ? { name: guest.explicitName } : {}), lect });
@@ -2692,7 +2702,8 @@ async function previewImportGuests(request: Request, cms: CmsClient, views: Fetc
   }
 
   const existingGuests = await cms.listAll('guest', { pointer: { key: 'mail_list', value: listId } });
-  const plan = classifyImport(incoming, existingGuests, context.eventId, listId, await importContactNames(cms, incoming, existingGuests));
+  const home = guestHome(await cms.takesUuids(), context.list, context.event);
+  const plan = classifyImport(incoming, existingGuests, home, await importContactNames(cms, incoming, existingGuests, home.uuids));
 
   return adminView(views, `Preview import — ${context.list.name}`, 'guest-import-preview', {
     eventName: context.event?.name ?? 'Event',
@@ -2774,7 +2785,8 @@ async function confirmImportGuests(request: Request, cms: CmsClient, views: Fetc
   if (!incoming.length) return redirect(`${ADMIN_BASE}/rsvp/${listId}/import`);
 
   const existingGuests = await cms.listAll('guest', { pointer: { key: 'mail_list', value: listId } });
-  const plan = classifyImport(incoming, existingGuests, context.eventId, listId, await importContactNames(cms, incoming, existingGuests));
+  const home = guestHome(await cms.takesUuids(), context.list, context.event);
+  const plan = classifyImport(incoming, existingGuests, home, await importContactNames(cms, incoming, existingGuests, home.uuids));
   const creates = mode !== 'update_only' ? plan.create : [];
   const updates = mode !== 'new_only' ? plan.update : [];
 
@@ -3602,7 +3614,12 @@ function guestResponseSections(
  * own control — and ticks the eDMs the guest's `refill` list re-opens. Any
  * number of eDMs can be open at once; each closes on its own next submission.
  */
-function withRefillControls(sections: ResponseCustomSection[], openScopes: Set<string>): ResponseCustomSection[] {
+function withRefillControls(
+  sections: ResponseCustomSection[],
+  openScopes: Set<string>,
+  /** What to store for a scope. */
+  stored: (scope: string) => string,
+): ResponseCustomSection[] {
   const seen = new Set<string>();
   return sections.map((section) => {
     const showRefill = !seen.has(section.refillScope);
@@ -3613,6 +3630,7 @@ function withRefillControls(sections: ResponseCustomSection[], openScopes: Set<s
       // Row index must be stable per eDM: the posted array replaces the stored
       // one by position, and every row posts (see the empty twin in the view).
       refillField: `.refill[${seen.size - 1}]@edm`,
+      refillValue: stored(section.refillScope),
       refillOpen: showRefill && openScopes.has(section.refillScope),
     };
   });
@@ -3674,6 +3692,7 @@ function responsePageSection(
     showRefill: false,
     refillOpen: false,
     refillField: '',
+    refillValue: '',
   };
 }
 
@@ -3712,6 +3731,7 @@ function guestResponseCustomSections(
         showRefill: false,
         refillOpen: false,
         refillField: '',
+        refillValue: '',
       };
     })
     .filter((section): section is ResponseCustomSection => section !== null);
@@ -3954,8 +3974,7 @@ function adminInputOptions(raw: string, selected: string): Array<{ value: string
 
 function guestInput(
   form: FormData,
-  eventId: number | null,
-  listId: number,
+  home: GuestHome,
   existing?: CmsPage,
 ): { name: string; slug: string; lect: Record<string, unknown> } {
   const name = formText(form, 'name') || formLocalizedText(form, 'name');
@@ -3996,15 +4015,32 @@ function guestInput(
     ['source_no', formText(form, '@source_no') || formText(form, 'source_no')],
     ['no', formText(form, 'no') || formText(form, '@no')],
   ]);
-  const input = guestPageInput(name, fields, eventId, listId);
+  const input = guestPageInput(name, fields, home);
   return { name, slug: input.slug ?? guestSlug(), lect: { ...(existing?.lect ?? {}), ...input.lect, ...nativeCustomGuestFields(form) } };
 }
 
-function guestPageInput(name: string, fields: Map<string, string>, eventId: number | null, listId: number): CmsPageInput {
+/** Where a new guest goes: its list, and the pointers to the list and its event. */
+interface GuestHome {
+  listId: number;
+  pointers: { event?: string; mail_list?: string };
+  uuids: boolean;
+}
+
+/** `list` is absent in an import that has yet to create it. */
+function guestHome(uuids: boolean, list: CmsPage | undefined, event: CmsPage | null): GuestHome {
+  const eventRef = event ? nameOf(event, uuids) : list ? pointer(list.lect, 'event') : '';
+  return {
+    listId: list?.id ?? 0,
+    pointers: { ...(eventRef ? { event: eventRef } : {}), ...(list ? { mail_list: nameOf(list, uuids) } : {}) },
+    uuids,
+  };
+}
+
+function guestPageInput(name: string, fields: Map<string, string>, home: GuestHome): CmsPageInput {
   const contactId = fields.get('contact') ?? '';
   return {
     page_type: 'guest',
-    page_id: listId,
+    page_id: home.listId,
     name,
     slug: guestSlug(),
     lect: {
@@ -4045,7 +4081,7 @@ function guestPageInput(name: string, fields: Map<string, string>, eventId: numb
       barcode: fields.get('barcode') ?? '',
       source_no: fields.get('source_no') ?? '',
       no: fields.get('no') ?? '',
-      _pointers: { ...(eventId ? { event: String(eventId) } : {}), mail_list: String(listId), ...(contactId ? { contact: contactId } : {}) },
+      _pointers: { ...home.pointers, ...(contactId ? { contact: contactId } : {}) },
     },
   };
 }
@@ -4222,15 +4258,22 @@ async function contactsByRef(cms: CmsClient, refs: string[], fields = ''): Promi
 }
 
 /**
- * The import rows' contacts under both names, when some rows or guests name a contact
- * by id and others by uuid. Otherwise the values match as they are, and nothing is read.
+ * The import rows' contacts under both names, when some rows or guests name a contact by
+ * id and others by uuid, or when ids in the rows are stored as uuids. Otherwise the values
+ * are used as they are, and nothing is read.
  */
-async function importContactNames(cms: CmsClient, incoming: IncomingGuest[], existing: CmsPage[]): Promise<Map<string, CmsPage>> {
+async function importContactNames(cms: CmsClient, incoming: IncomingGuest[], existing: CmsPage[], writeUuids = false): Promise<Map<string, CmsPage>> {
   const refs = [...new Set(incoming.map(guest => guest.values.contact).filter(namesPage))];
   const all = [...refs, ...existing.map(guestContactId).filter(namesPage)];
   const uuids = all.filter((ref) => isUuid(ref)).length;
-  if (uuids === 0 || uuids === all.length) return new Map();
-  return contactsByRef(cms, refs, 'id,uuid,page_type');
+  if (uuids === all.length || (uuids === 0 && !writeUuids)) return new Map();
+  try {
+    return await contactsByRef(cms, refs, 'id,uuid,page_type');
+  } catch (error) {
+    // Without access to contacts, the values are stored and matched as they are.
+    if (error instanceof CmsApiError && error.status === 403) return new Map();
+    throw error;
+  }
 }
 
 async function resolveImportContacts(cms: CmsClient, incoming: IncomingGuest[], validate = true): Promise<IncomingGuest[]> {
