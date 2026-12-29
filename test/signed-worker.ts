@@ -11,7 +11,12 @@ export default {
   ...worker,
   async fetch(request: Request, env: object, ...rest: unknown[]) {
     const key = request.headers.get('x-plugin-secret');
-    const signed = key ? await signRequest(request.clone(), key, 'host-to-plugin') : request;
+    // Use independent transport bytes. A chain of Node Request.clone()
+    // tees can leave a downstream form reader holding an unusable stream.
+    const signed = key ? await signRequest(new Request(request.url, {
+      headers: request.headers, method: request.method,
+      body: request.body ? await request.clone().arrayBuffer() : undefined,
+    }), key, 'host-to-plugin') : request;
     return Reflect.apply(worker.fetch, worker, [signed, { CMS_REPLAY: replay, ...env }, ...rest]);
   },
 } as typeof worker;

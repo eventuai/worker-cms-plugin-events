@@ -165,6 +165,7 @@ export class CmsClient extends PageRefClient {
   declare credits: CmsCreditMethods['credits'];
   declare creditQuote: CmsCreditMethods['creditQuote'];
   declare chargeCredits: CmsCreditMethods['chargeCredits'];
+  declare refundCredits: CmsCreditMethods['refundCredits'];
   declare reportCreditUsage: CmsCreditMethods['reportCreditUsage'];
 
   /** The base `call`/`json` are private, so duplicateChildren keeps its own copy of the link config. */
@@ -490,7 +491,7 @@ export class CmsClient extends PageRefClient {
    * would exhaust the subrequest budget / time out. Returns the total cloned.
    */
   async duplicateChildren(input: DuplicateChildrenInput): Promise<number> {
-    let cursor = 0;
+    let cursor: string | number | undefined;
     let total = 0;
     // Bounded loop: the host caps each call, so iterations ≈ children / 1000.
     for (;;) {
@@ -511,9 +512,12 @@ export class CmsClient extends PageRefClient {
         const code = await response.text().then((text) => text.trim().slice(0, 160) || 'error').catch(() => 'error');
         throw new CmsApiError(response.status, code, 'POST', '/pages/duplicate');
       }
-      const result = await response.json() as { count: number; next_cursor: number | null; done: boolean };
+      const result = await response.json() as { count: number; next_cursor: string | number | null; done: boolean };
       total += result.count;
-      if (result.done || result.next_cursor == null) break;
+      if (result.done) break;
+      if (result.next_cursor == null || result.next_cursor === cursor) {
+        throw new CmsApiError(502, 'invalid_cursor', 'POST', '/pages/duplicate');
+      }
       cursor = result.next_cursor;
     }
     return total;
