@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import worker from '../src/index';
+import worker from './signed-worker';
 import { renderView } from '../src/templates/liquid';
 import { CmsClient, type CmsPage } from '../src/cms';
 import { latestGuestResponseDate } from '../src/guest-response';

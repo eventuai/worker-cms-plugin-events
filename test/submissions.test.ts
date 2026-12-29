@@ -9,7 +9,7 @@
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import worker from '../src/index';
+import worker from './signed-worker';
 import { renderView } from '../src/templates/liquid';
 
 interface PluginEnv {
@@ -113,7 +113,7 @@ function stubCms(pages: FakePage[], ingest = { scanned: 0, created: 0, more: fal
     }
     if (url.pathname === '/__cms/pages' && method === 'GET') {
       let matched = rows.filter((row) => row.page_type === url.searchParams.get('page_type'));
-      const parent = url.searchParams.get('page_id');
+      const parent = url.searchParams.get('parent_id');
       if (parent) matched = matched.filter((row) => String(row.page_id) === parent);
       const pointerKey = url.searchParams.get('pointer_key');
       if (pointerKey) {

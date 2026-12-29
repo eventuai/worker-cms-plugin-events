@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { clearTenantCache } from '@lionrockjs/worker-cms-plugin';
 import MANIFEST from '../src/manifest.json';
-import plugin from '../src/index';
+import plugin from './signed-worker';
 
 const CMS = 'https://cms.test';
 const SECRET = 'a'.repeat(64);
@@ -50,7 +50,7 @@ describe('tenant variables', () => {
     expect(put.status).toBe(200);
 
     const read = await (await plugin.fetch(hostRequest('/__plugin/tenants/config'), env as never)).json() as { vars: Record<string, string> };
-    expect(read.vars).toEqual({ EMAIL_QUALITY_KEY: 'host-configured-key' });
+    expect(read).toMatchObject({ vars: { EMAIL_QUALITY_KEY: '' }, configured: ['EMAIL_QUALITY_KEY'] });
 
     const rejected = await plugin.fetch(hostRequest('/__plugin/tenants/config', {
       method: 'PUT',

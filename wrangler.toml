@@ -26,8 +26,8 @@ entrypoint = "ImportFiles"
 [version_metadata]
 binding = "CF_VERSION_METADATA"
 
-# The CMS forwards this secret on every hook / admin / publish call, and this
-# plugin sends it back on every Plugin API write-back call. Set it to THIS plugin's
+# The CMS signs hook, admin and publish requests with this secret. This
+# plugin signs Plugin API calls with it. Set it to THIS plugin's
 # dedicated secret — shown in the CMS admin under Plugins → (this plugin) → Edit
 # → Shared secret (each plugin has its own, so one can be rotated/revoked alone):
 #   wrangler secret put PLUGIN_SECRET
@@ -124,3 +124,11 @@ new_sqlite_classes = ["EdmQueueProgress"]
 # [[r2_buckets]]
 # binding = "ATTACHMENTS"
 # bucket_name = "cms-edm-attachments"
+
+[[durable_objects.bindings]]
+name = "CMS_REPLAY"
+class_name = "CmsReplay"
+
+[[migrations]]
+tag = "cms-replay-v1"
+new_sqlite_classes = ["CmsReplay"]

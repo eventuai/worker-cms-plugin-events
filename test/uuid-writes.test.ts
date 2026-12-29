@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CmsClient } from '../src/cms';
 import { compactCheckinCode, guestCheckinCode, signPayload } from '../src/crypto';
 import { sendEdmToGuest } from '../src/edm';
-import worker from '../src/index';
+import worker from './signed-worker';
 import { applyResponsePage } from '../src/submissions';
 import { cmsDouble, FORMS, page, uuidOf, type TestPage } from './cms-double';
 

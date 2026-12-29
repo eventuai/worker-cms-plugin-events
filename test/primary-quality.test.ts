@@ -6,7 +6,7 @@ import { qualityDelivery, qualitySlug, readEmailQuality } from '../src/email-qua
 const KEY = { EMAIL_QUALITY_KEY: 'test-quality-key' };
 import { CmsApiError, CmsClient, type CmsPage } from '../src/cms';
 import { renderView } from '../src/templates/liquid';
-import worker from '../src/index';
+import worker from './signed-worker';
 const views = { async fetch(input: RequestInfo | URL) { try { return new Response(await readFile(fileURLToPath(new URL(`../views${new URL(String(input)).pathname}`, import.meta.url).href), 'utf8')); } catch { return new Response('not found', { status: 404 }); } } } as Fetcher;
 function page(id: number, type: string, name: string, lect: Record<string, unknown> = {}): CmsPage { return { id, page_type: type, name, lect, uuid: String(id), slug: String(id), page_id: null, weight: 0, start: null, end: null, timezone: null, created_at: '', updated_at: '' }; }
 function setup() {

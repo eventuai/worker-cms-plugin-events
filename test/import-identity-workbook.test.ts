@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { utils, write } from 'xlsx';
-import worker from '../src/index';
+import worker from './signed-worker';
 import { explicitGuestMatch, storedSourceNo, validateSourceNumbers } from '../src/guest-import-identity';
 import { readImportSheets, sheetObjects } from '../src/import-upload';
 import type { CmsPage, CmsPageInput } from '../src/cms';
@@ -34,12 +34,12 @@ function setup(initial = [guest(11, '001')]) {
         return Response.json({ updated, errors: [] });
       }
       if (url.pathname === '/__cms/pages/batch') {
-        const created = body.pages!.map(p => ({ ...base, page_type: p.page_type || 'guest', name: p.name || '', lect: p.lect || {}, ...p, id: next++ })); pages.push(...created); return Response.json({ pages: created, errors: [] });
+        const created = body.pages!.map(p => ({ ...base, page_type: p.page_type || 'guest', name: p.name || '', lect: p.lect || {}, ...p, parent_id: p.parent_id == null ? null : Number(p.parent_id), id: next++ })); pages.push(...created); return Response.json({ pages: created, errors: [] });
       }
       if (method === 'PUT') {
         const p = pages.find(p => String(p.id) === url.pathname.split('/').pop()); Object.assign(p!, { ...body, lect: { ...p!.lect, ...body.lect } }); return Response.json({ page: p });
       }
-      const created: CmsPage = { ...base, page_type: body.page_type || 'guest', name: body.name || '', lect: body.lect || {}, ...body, id: next++ }; pages.push(created); return Response.json({ page: created });
+      const created: CmsPage = { ...base, page_type: body.page_type || 'guest', name: body.name || '', lect: body.lect || {}, ...body, parent_id: body.parent_id == null ? null : Number(body.parent_id), id: next++ }; pages.push(created); return Response.json({ page: created });
     }
     if (url.pathname === '/__cms/pages') {
       let found = pages.filter(p => p.page_type === url.searchParams.get('page_type'));

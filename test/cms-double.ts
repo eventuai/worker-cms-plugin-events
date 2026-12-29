@@ -49,7 +49,7 @@ export function cmsDouble(pages: TestPage[], extra?: (url: URL, init: RequestIni
     const params = url.searchParams;
     if (path === '/pages/publish') return Response.json({ published: body.ids, errors: [] });
     if (path === '/pages/batch' && method === 'POST') return Response.json({ created: body.pages.map(create), errors: [], count: body.pages.length });
-    if (path === '/pages/batch' && method === 'DELETE') {
+    if (path === '/pages/delete-batch' && method === 'POST') {
       for (const id of body.ids) pages.splice(pages.indexOf(find(String(id))!), 1);
       return Response.json({ errors: [], count: body.ids.length });
     }
@@ -66,7 +66,7 @@ export function cmsDouble(pages: TestPage[], extra?: (url: URL, init: RequestIni
       const wanted = pointers?.flatMap(forms);
       const ids = params.get('ids')?.split(',').flatMap(forms);
       const found = pages.filter((candidate) => candidate.page_type === params.get('page_type')
-        && (!params.has('page_id') || String(candidate.page_id) === params.get('page_id'))
+        && (!params.has('parent_id') || String(candidate.page_id) === params.get('parent_id'))
         && (!ids || ids.includes(String(candidate.id)))
         && (!wanted || wanted.includes(String(candidate.lect._pointers?.[params.get('pointer_key')!] ?? ''))));
       const offset = Number(params.get('offset') ?? 0);

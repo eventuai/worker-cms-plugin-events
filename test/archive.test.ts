@@ -10,7 +10,7 @@
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import worker from '../src/index';
+import worker from './signed-worker';
 import { renderView } from '../src/templates/liquid';
 
 interface PluginEnv {
@@ -108,7 +108,7 @@ function stubCms(pages: FakePage[], options: { forbidContactBatch?: boolean } = 
     if (url.pathname === '/__cms/credits/charge' && method === 'POST') {
       return Response.json({ ok: true, charged: 0 });
     }
-    if (url.pathname === '/__cms/pages/batch' && method === 'DELETE') {
+    if (url.pathname === '/__cms/pages/delete-batch' && method === 'POST') {
       const ids = new Set(((call.body?.ids ?? []) as number[]).map(Number));
       rows = rows.filter((row) => !ids.has(row.id));
       return Response.json({ removed: ids.size });
@@ -161,7 +161,7 @@ function stubCms(pages: FakePage[], options: { forbidContactBatch?: boolean } = 
     }
     if (url.pathname === '/__cms/pages' && method === 'GET') {
       let matched = rows.filter((row) => row.page_type === url.searchParams.get('page_type'));
-      const parent = url.searchParams.get('page_id');
+      const parent = url.searchParams.get('parent_id');
       if (parent) matched = matched.filter((row) => String(row.page_id) === parent);
       const pointerKey = url.searchParams.get('pointer_key');
       if (pointerKey) {
@@ -455,7 +455,7 @@ describe('archive apply', () => {
     expect((updateLect(4)._pointers as Record<string, string>).contact).toBe('9001');
 
     // Only THIS event's submissions are trashed.
-    const batchDeletes = calls.filter((call) => call.method === 'DELETE' && call.path === '/__cms/pages/batch');
+    const batchDeletes = calls.filter((call) => call.method === 'POST' && call.path === '/__cms/pages/delete-batch');
     const deletedIds = batchDeletes.flatMap((call) => (call.body?.ids ?? []) as number[]);
     expect(deletedIds.sort()).toEqual([501, 601]);
 
@@ -487,7 +487,7 @@ describe('archive apply', () => {
     expect(fresh.filter((call) => call.method === 'GET' && call.path === '/__cms/pages' && call.search.page_type === 'contact')).toEqual([]);
     expect(fresh.filter((call) => call.method === 'PUT' && /\/pages\/(1|2|3|4|5|30\d)$/.test(call.path))).toEqual([]);
     expect(fresh.filter((call) => call.method === 'PATCH' && call.path === '/__cms/pages/batch')).toEqual([]);
-    expect(fresh.filter((call) => call.method === 'DELETE')).toEqual([]);
+    expect(fresh.filter((call) => call.method === 'DELETE' || call.path === '/__cms/pages/delete-batch')).toEqual([]);
   });
 
   it('archive only (no merge) just hides the event', async () => {
@@ -501,7 +501,7 @@ describe('archive apply', () => {
     const eventPut = calls.find((call) => call.method === 'PUT' && call.path === '/__cms/pages/100');
     expect(lectOf(eventPut)).toMatchObject({ archived: 'yes' });
     expect(calls.filter((call) => call.method === 'POST' && call.path === '/__cms/pages')).toEqual([]);
-    expect(calls.filter((call) => call.method === 'DELETE')).toEqual([]);
+    expect(calls.filter((call) => call.method === 'DELETE' || call.path === '/__cms/pages/delete-batch')).toEqual([]);
   });
 
   it('stop clears the in-progress archiving flag and keeps progress', async () => {
@@ -517,7 +517,7 @@ describe('archive apply', () => {
     expect(lectOf(eventPut).archived).toBeUndefined();
     // Stop only clears the flag — nothing is merged or trashed.
     expect(calls.filter((call) => call.method === 'POST' && call.path === '/__cms/pages')).toEqual([]);
-    expect(calls.filter((call) => call.method === 'DELETE')).toEqual([]);
+    expect(calls.filter((call) => call.method === 'DELETE' || call.path === '/__cms/pages/delete-batch')).toEqual([]);
   });
 
   it('restore clears the archived flag', async () => {

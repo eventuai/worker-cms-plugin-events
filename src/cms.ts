@@ -1,3 +1,4 @@
+import { signedCmsFetch } from '@lionrockjs/worker-cms-plugin';
 // ============================================================
 // Events Suite CMS bridge.
 //
@@ -157,7 +158,7 @@ export interface CmsLimit {
 function selectorFields(selector: CollectionSelector, prefix: 'source_' | ''): Record<string, unknown> {
   return 'pointerKey' in selector
     ? { [`${prefix}pointer_key`]: selector.pointerKey, [`${prefix}pointer_value`]: selector.pointerValue }
-    : { [`${prefix}${prefix ? 'page_id' : 'parent_page_id'}`]: selector.parentPageId };
+    : { [`${prefix}${prefix ? 'page_id' : 'parent_id'}`]: selector.parentPageId };
 }
 
 export class CmsClient extends PageRefClient {
@@ -169,7 +170,7 @@ export class CmsClient extends PageRefClient {
   /** The base `call`/`json` are private, so duplicateChildren keeps its own copy of the link config. */
   private readonly link: { base: string; secret: string };
   private actingUserId: string | null = null;
-  private actingToken: string | null = null;
+  private viewerToken: string | null = null;
 
   /** `SIGN_KEY` signs what guests get: links and printed codes. */
   constructor(private readonly env: CmsClientEnv & { SIGN_KEY?: string }) {
@@ -179,7 +180,7 @@ export class CmsClient extends PageRefClient {
       pluginId: PLUGIN_ID,
       // The wrapper adds x-acting-user-id (when set) to every base-client
       // call, so the host can charge credit costs to the signed-in admin.
-      fetcher: (input, init) => globalThis.fetch(input, this.withActingUser(init)),
+      fetcher: (input, init) => signedCmsFetch(env.PLUGIN_SECRET, input, this.actingRequestInit(init)),
     });
     this.link = { base: (env.CMS_URL ?? '').replace(/\/+$/, ''), secret: env.PLUGIN_SECRET ?? '' };
     return withCredits(this);
@@ -204,7 +205,7 @@ export class CmsClient extends PageRefClient {
     this.actingUserId = userId === null || userId === undefined || userId === '' ? null : String(userId);
     // The host's signed proof of that user. The CMS lets a search match fields
     // labelled as PII only when it names someone who may see them.
-    this.actingToken = this.actingUserId === null ? null : token;
+    this.viewerToken = this.actingUserId === null ? null : token;
     return withCredits(this);
   }
 
@@ -213,7 +214,7 @@ export class CmsClient extends PageRefClient {
   }
 
   get creditActorToken(): string | null {
-    return this.actingToken;
+    return this.viewerToken;
   }
 
   get hasActingUser(): boolean {
@@ -290,7 +291,7 @@ export class CmsClient extends PageRefClient {
   /** One page annotated with its current CMS publish state. */
   async getWithLiveStatus(id: number): Promise<CmsPage> {
     const path = `/pages/${id}?include_live_status=1`;
-    const response = await globalThis.fetch(`${this.link.base}/__cms${path}`, { redirect: 'manual', headers: this.linkHeaders() });
+    const response = await signedCmsFetch(this.link.secret, `${this.link.base}/__cms${path}`, { redirect: 'manual', headers: this.linkHeaders() });
     if (!response.ok) {
       const code = await response.text().then((text) => text.trim().slice(0, 160) || 'error').catch(() => 'error');
       throw new CmsApiError(response.status, code, 'GET', path);
@@ -311,7 +312,7 @@ export class CmsClient extends PageRefClient {
     wantCount: boolean,
   ): Promise<{ pages: CmsPage[]; total: number }> {
     const params = new URLSearchParams({ page_type: pageType });
-    if (opts.parentId != null) params.set('page_id', String(opts.parentId));
+    if (opts.parentId != null) params.set('parent_id', String(opts.parentId));
     if (opts.pointer) {
       params.set('pointer_key', opts.pointer.key);
       if ('values' in opts.pointer) params.set('pointer_values', opts.pointer.values.map(String).join(','));
@@ -328,7 +329,7 @@ export class CmsClient extends PageRefClient {
     if (!wantCount) params.set('count', '0');
 
     const path = `/pages?${params}`;
-    const response = await globalThis.fetch(`${this.link.base}/__cms${path}`, { redirect: 'manual', headers: this.linkHeaders() });
+    const response = await signedCmsFetch(this.link.secret, `${this.link.base}/__cms${path}`, { redirect: 'manual', headers: this.linkHeaders() });
     if (!response.ok) {
       const text = await response.text().catch(() => '');
       let code = 'error';
@@ -345,12 +346,12 @@ export class CmsClient extends PageRefClient {
     return response.json();
   }
 
-  private withActingUser(init?: RequestInit): RequestInit {
+  private actingRequestInit(init?: RequestInit): RequestInit {
     // Every call carries the plugin secret, so a redirect is never followed.
     if (!this.actingUserId) return { ...init, redirect: 'manual' };
     const headers = new Headers(init?.headers);
     headers.set('x-acting-user-id', this.actingUserId);
-    if (this.actingToken) headers.set('x-acting-user-token', this.actingToken);
+    if (this.viewerToken) headers.set('x-acting-user-token', this.viewerToken);
     // Plain object (not a Headers instance) so callers and tests that inspect
     // init.headers by key keep working.
     return { ...init, redirect: 'manual', headers: Object.fromEntries(headers.entries()) };
@@ -359,10 +360,9 @@ export class CmsClient extends PageRefClient {
   /** Auth + attribution headers for this class's own raw /__cms fetches. */
   private linkHeaders(extra: Record<string, string> = {}): Record<string, string> {
     return {
-      'x-plugin-secret': this.link.secret,
       'x-plugin-id': PLUGIN_ID,
       ...(this.actingUserId ? { 'x-acting-user-id': this.actingUserId } : {}),
-      ...(this.actingToken ? { 'x-acting-user-token': this.actingToken } : {}),
+      ...(this.viewerToken ? { 'x-acting-user-token': this.viewerToken } : {}),
       ...extra,
     };
   }
@@ -376,9 +376,9 @@ export class CmsClient extends PageRefClient {
   async limits(opts: { pointerValue?: string | number; pageId?: number } = {}): Promise<CmsLimit[]> {
     const params = new URLSearchParams();
     if (opts.pointerValue !== undefined) params.set('pointer_value', String(opts.pointerValue));
-    if (opts.pageId !== undefined) params.set('page_id', String(opts.pageId));
+    if (opts.pageId !== undefined) params.set('parent_id', String(opts.pageId));
     const query = params.size ? `?${params}` : '';
-    const response = await globalThis.fetch(`${this.link.base}/__cms/limits${query}`, {
+    const response = await signedCmsFetch(this.link.secret, `${this.link.base}/__cms/limits${query}`, {
       redirect: 'manual',
       headers: this.linkHeaders(),
     });
@@ -397,7 +397,7 @@ export class CmsClient extends PageRefClient {
    * created page fires this plugin's `submission` hook.
    */
   async ingestSubmissions(): Promise<{ scanned: number; created: number; more: boolean }> {
-    const response = await globalThis.fetch(`${this.link.base}/__cms/ingest/submissions`, {
+    const response = await signedCmsFetch(this.link.secret, `${this.link.base}/__cms/ingest/submissions`, {
       method: 'POST',
       redirect: 'manual',
       headers: this.linkHeaders(),
@@ -418,7 +418,7 @@ export class CmsClient extends PageRefClient {
       const chunk = unique.slice(index, index + 100);
       if (!chunk.length) continue;
       const path = '/pages/publish';
-      const response = await globalThis.fetch(`${this.link.base}/__cms${path}`, {
+      const response = await signedCmsFetch(this.link.secret, `${this.link.base}/__cms${path}`, {
         method: 'POST',
         redirect: 'manual',
         headers: this.linkHeaders({ 'content-type': 'application/json' }),
@@ -451,7 +451,7 @@ export class CmsClient extends PageRefClient {
    * merges every patch, versions every page, and commits the chunk atomically. */
   async batchUpdate(inputs: CmsBatchUpdateInput[]): Promise<CmsPage[]> {
     if (!inputs.length) return [];
-    const response = await globalThis.fetch(`${this.link.base}/__cms/pages/batch`, {
+    const response = await signedCmsFetch(this.link.secret, `${this.link.base}/__cms/pages/batch`, {
       method: 'PATCH',
       redirect: 'manual',
       headers: this.linkHeaders({ 'content-type': 'application/json' }),
@@ -494,7 +494,7 @@ export class CmsClient extends PageRefClient {
     let total = 0;
     // Bounded loop: the host caps each call, so iterations ≈ children / 1000.
     for (;;) {
-      const response = await globalThis.fetch(`${this.link.base}/__cms/pages/duplicate`, {
+      const response = await signedCmsFetch(this.link.secret, `${this.link.base}/__cms/pages/duplicate`, {
         method: 'POST',
         redirect: 'manual',
         headers: this.linkHeaders({ 'content-type': 'application/json' }),
@@ -520,8 +520,8 @@ export class CmsClient extends PageRefClient {
   }
 
   /**
-   * Server-side bulk soft-delete of a related collection (CMS `DELETE
-   * /pages/children`). Trashes the work in the CMS Worker — no child ids stream
+   * Server-side bulk soft-delete of a related collection (CMS `POST
+   * /pages/delete-children`). Trashes the work in the CMS Worker — no child ids stream
    * back to the plugin — and repeats while the host reports more remain, so a
    * list with thousands of guests is torn down across bounded requests instead
    * of one that times out. Returns the total trashed.
@@ -531,15 +531,15 @@ export class CmsClient extends PageRefClient {
     // Trashed rows leave draft_pages, so each call drains the next slice; loop
     // until the host reports it is done.
     for (;;) {
-      const response = await globalThis.fetch(`${this.link.base}/__cms/pages/children`, {
-        method: 'DELETE',
+      const response = await signedCmsFetch(this.link.secret, `${this.link.base}/__cms/pages/delete-children`, {
+        method: 'POST',
         redirect: 'manual',
         headers: this.linkHeaders({ 'content-type': 'application/json' }),
         body: JSON.stringify({ ...selectorFields(selector, ''), page_type: pageType }),
       });
       if (!response.ok) {
         const code = await response.text().then((text) => text.trim().slice(0, 160) || 'error').catch(() => 'error');
-        throw new CmsApiError(response.status, code, 'DELETE', '/pages/children');
+        throw new CmsApiError(response.status, code, 'POST', '/pages/delete-children');
       }
       const result = await response.json() as { trashed: number; done: boolean };
       total += result.trashed;
@@ -562,15 +562,15 @@ export class CmsClient extends PageRefClient {
     let trashed = 0;
     let requests = 0;
     while (requests < maxRequests) {
-      const response = await globalThis.fetch(`${this.link.base}/__cms/pages/children`, {
-        method: 'DELETE',
+      const response = await signedCmsFetch(this.link.secret, `${this.link.base}/__cms/pages/delete-children`, {
+        method: 'POST',
         redirect: 'manual',
         headers: this.linkHeaders({ 'content-type': 'application/json' }),
         body: JSON.stringify({ ...selectorFields(selector, ''), page_type: pageType }),
       });
       if (!response.ok) {
         const code = await response.text().then((text) => text.trim().slice(0, 160) || 'error').catch(() => 'error');
-        throw new CmsApiError(response.status, code, 'DELETE', '/pages/children');
+        throw new CmsApiError(response.status, code, 'POST', '/pages/delete-children');
       }
       const result = await response.json() as { trashed: number; done: boolean };
       requests += 1;

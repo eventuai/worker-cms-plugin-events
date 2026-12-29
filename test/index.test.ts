@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CmsClient, checkins } from '../src/cms';
 import { compactCheckinCode, signPayload } from '../src/crypto';
 import { deliverQueuedEmail, type EdmEnv } from '../src/edm';
-import worker from '../src/index';
+import worker from './signed-worker';
 import { renderView } from '../src/templates/liquid';
 import { queueCheckpoints } from './edm-queue-fixture';
 
@@ -1146,7 +1146,7 @@ describe('events admin', () => {
       const u = new URL(typeof input === 'string' ? input : input instanceof URL ? input : (input as Request).url);
       return u.pathname === '/__cms/pages' && u.searchParams.get('page_type') === 'mail_list';
     });
-    expect(new URL(String(listCall?.[0])).searchParams.get('page_id')).toBeNull();
+    expect(new URL(String(listCall?.[0])).searchParams.get('parent_id')).toBeNull();
   });
 
   it('delegates guest-list text search to CMS and filters status/color locally', async () => {
@@ -1557,13 +1557,13 @@ describe('events admin', () => {
   });
 
   it('deletes a guest list via the server-side children delete, looping until done', async () => {
-    // The host tears the guests down itself (DELETE /pages/children) in
+    // The host tears the guests down itself (DELETE /pages/delete-children) in
     // bounded slices — the plugin repeats while done=false, then removes the
     // list row. No per-guest ids ever stream back to the plugin.
     const childrenCalls: Array<Record<string, unknown>> = [];
     const cmsFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input : input.url);
-      if (url.pathname === '/__cms/pages/children' && init?.method === 'DELETE') {
+      if (url.pathname === '/__cms/pages/delete-children' && init?.method === 'POST') {
         childrenCalls.push(JSON.parse(String(init.body)) as Record<string, unknown>);
         // First slice fills the per-call bound; the second drains the rest.
         return Response.json(childrenCalls.length === 1 ? { trashed: 1000, done: false } : { trashed: 234, done: true });
@@ -1968,7 +1968,7 @@ describe('event deletion', () => {
         return Response.json({ pages: [], total: 0 });
       }
       if (url.pathname === '/__cms/pages/7' && init?.method === 'DELETE') return Response.json({ ok: true });
-      if (url.pathname === '/__cms/pages/batch' && init?.method === 'DELETE') return Response.json({ ok: true });
+      if (url.pathname === '/__cms/pages/delete-batch' && init?.method === 'POST') return Response.json({ ok: true });
       return new Response('not found', { status: 404 });
     });
     vi.stubGlobal('fetch', cmsFetch);
@@ -2040,11 +2040,11 @@ describe('event deletion', () => {
         return Response.json({ pages: [{ id: 40 }], total: 1 });
       }
       // Guests are trashed server-side by parent, not listed back to the plugin.
-      if (url.pathname === '/__cms/pages/children' && init?.method === 'DELETE') {
+      if (url.pathname === '/__cms/pages/delete-children' && init?.method === 'POST') {
         deleteChildrenCalls.push(JSON.parse(String(init.body)));
         return Response.json({ trashed: 1, done: true });
       }
-      if (url.pathname === '/__cms/pages/batch' && init?.method === 'DELETE') {
+      if (url.pathname === '/__cms/pages/delete-batch' && init?.method === 'POST') {
         batchRemoved.push((JSON.parse(String(init.body)) as { ids: number[] }).ids);
         return Response.json({ ok: true });
       }
@@ -2098,7 +2098,7 @@ describe('event deletion', () => {
       if (url.pathname === '/__cms/pages' && url.searchParams.get('page_type') === 'edm') {
         return Response.json({ pages: [], total: 0 });
       }
-      if (url.pathname === '/__cms/pages/children' && init?.method === 'DELETE') {
+      if (url.pathname === '/__cms/pages/delete-children' && init?.method === 'POST') {
         childCalls += 1;
         return Response.json({ trashed: 100, done: false });
       }
@@ -2137,7 +2137,7 @@ describe('event deletion', () => {
       if (url.pathname === '/__cms/pages' && url.searchParams.get('page_type') === 'edm') {
         return Response.json({ pages: [], total: 0 });
       }
-      if (url.pathname === '/__cms/pages/children' && init?.method === 'DELETE') {
+      if (url.pathname === '/__cms/pages/delete-children' && init?.method === 'POST') {
         return Response.json({ trashed: 0, done: false });
       }
       return new Response('not found', { status: 404 });
@@ -2893,7 +2893,7 @@ describe('EDM edit view (plugin-rendered page editor)', () => {
       const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input : input.url);
       if (url.pathname === '/__cms/pages' && init?.method === 'POST') {
         expect(init.headers).toMatchObject({
-          'x-plugin-secret': 'shared-secret',
+          'x-cms-signature': expect.stringMatching(/^v1=/),
           'x-plugin-id': 'events',
         });
         const body = JSON.parse(String(init.body));
@@ -5541,7 +5541,7 @@ describe('remove duplicate guests', () => {
       if (url.pathname === '/__cms/pages' && (init?.method ?? 'GET') === 'GET' && url.searchParams.get('page_type') === 'guest') {
         return Response.json({ pages: guests, total: guests.length });
       }
-      if (url.pathname === '/__cms/pages/batch' && init?.method === 'DELETE') {
+      if (url.pathname === '/__cms/pages/delete-batch' && init?.method === 'POST') {
         removed.push((JSON.parse(String(init.body)) as { ids: number[] }).ids);
         return Response.json({ deleted: true });
       }

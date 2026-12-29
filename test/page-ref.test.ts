@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CmsClient } from '../src/cms';
 import { deliveryCcHeaders, dispatchDueMailLists, type EdmEnv } from '../src/edm';
-import worker from '../src/index';
+import worker from './signed-worker';
 import { applyResponsePage } from '../src/submissions';
 import { cmsDouble, FORMS, page, uuidOf } from './cms-double';
 
@@ -56,7 +56,7 @@ function setup(ref: (id: number) => string, change: Record<number, Record<string
     if (url.pathname.includes('/credits')) return Response.json({ ok: true, balance: 100, charged: 0 });
     if (url.pathname.endsWith('/ingest/submissions')) return Response.json({ scanned: 0, created: 0, more: false });
     // The delete of a list's guests goes through the host's children filter.
-    return url.pathname.endsWith('/pages/children') ? Response.json({ trashed: 1, done: true }) : undefined;
+    return url.pathname.endsWith('/pages/delete-children') ? Response.json({ trashed: 1, done: true }) : undefined;
   });
 }
 const guestWrites = (cms: ReturnType<typeof setup>) => cms.writes.filter(({ path }) => !path.includes('publish'));
@@ -205,7 +205,7 @@ describe.each(FORMS)('pages named by %s', (_name, ref) => {
     // Guests 34 and 35 name one contact, so both entries must be kept.
     expect(cms.find(30)!.lect.event_history.map((row: { _guest: string }) => row._guest)).toEqual(['12/34', '12/35']);
     expect(cms.find(31)!.lect.event_history).toHaveLength(1);
-    expect(cms.writes.filter(({ method }) => method === 'DELETE').flatMap(({ path, body }) => body?.ids ?? path)).toEqual([50]);
+    expect(cms.writes.filter(({ method, path }) => method === 'POST' && path === '/pages/delete-batch').flatMap(({ path, body }) => body?.ids ?? path)).toEqual([50]);
   });
 
   it('opens a label with the guests of the chosen list', async () => {

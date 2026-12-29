@@ -3,7 +3,7 @@
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { afterEach, expect, it, vi } from 'vitest';
-import worker from '../src/index';
+import worker from './signed-worker';
 import manifest from '../src/manifest.json';
 
 const plugin = worker as unknown as { fetch(request: Request, env: Record<string, unknown>): Promise<Response> };

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { clearTenantCache, tenantRef, type TenantConfig } from '@lionrockjs/worker-cms-plugin';
 import { signPayload } from '../src/crypto';
-import worker from '../src/index';
+import worker from './signed-worker';
 
 const plugin = worker as unknown as {
   fetch(request: Request, env: Record<string, unknown>, ctx?: ExecutionContext): Promise<Response>;
@@ -60,7 +60,7 @@ describe('multi-tenant admin routing', () => {
     expect(seen.length).toBeGreaterThan(0);
     for (const call of seen) {
       expect(call.origin).toBe(CMS2);
-      expect(call.secret).toBe('secret-two');
+      expect(call.secret).toBeNull();
     }
   });
 

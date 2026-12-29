@@ -5,7 +5,7 @@ import { bulkDeleteGuestLists } from '../src/bulk-guest-lists';
 import { eventGuestLists } from '../src/rsvp';
 import { handleEdmEditView } from '../src/edm';
 import { CmsClient, type CmsPage } from '../src/cms';
-import worker from '../src/index';
+import worker from './signed-worker';
 import { renderView } from '../src/templates/liquid';
 const views = { async fetch(input: RequestInfo | URL) {
   try { return new Response(await readFile(fileURLToPath(new URL(`../views${new URL(String(input)).pathname}`, import.meta.url).href), 'utf8')); }

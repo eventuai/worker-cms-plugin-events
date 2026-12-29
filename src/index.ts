@@ -124,7 +124,7 @@ export default {
     }
 
     // Secret-authenticated host calls resolve their tenant (x-cms-tenant +
-    // x-plugin-secret verified against the SAME registry row), then all
+    // x-cms-signature verified against the SAME registry row), then all
     // downstream code runs against a tenant-scoped env: CMS_URL/PLUGIN_SECRET
     // become that tenant's pair, so every CmsClient built from `env` is bound
     // to the calling CMS and cannot touch another tenant's data.
@@ -1212,3 +1212,5 @@ async function adhocCheckinSubmit(cms: CmsClient, eventId: number, request: Requ
 
   return redirect(`${ADMIN_BASE}/rsvp/${guestList.id}`);
 }
+
+export { CmsReplay } from '@lionrockjs/worker-cms-plugin';

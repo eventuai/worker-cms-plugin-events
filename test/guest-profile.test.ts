@@ -6,7 +6,7 @@ import { CmsClient, type CmsPage } from '../src/cms';
 import { contactToGuestFields } from '../src/rsvp';
 import { guestExportNames } from '../src/guest-name';
 import { deliveryCcHeaders, guestCcHeaders, sendEdmToGuest } from '../src/edm';
-import worker from '../src/index';
+import worker from './signed-worker';
 
 function page(id: number, type: string, name: string, lect: Record<string, unknown>): CmsPage {
   return { id, page_type: type, name, lect, uuid: `page-${id}`, slug: `page-${id}`, page_id: null, weight: 0, start: null, end: null, timezone: null, created_at: '', updated_at: '' };
