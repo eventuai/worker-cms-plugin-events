@@ -13,6 +13,7 @@ import worker from './signed-worker';
 import { renderView } from '../src/templates/liquid';
 
 interface PluginEnv {
+  SERVICE_TOKEN_RSVP?: string;
   CMS_URL?: string;
   PLUGIN_SECRET?: string;
   VIEWS: Fetcher;
@@ -44,7 +45,7 @@ async function renderedText(response: Response): Promise<string> {
 }
 
 function env(): PluginEnv {
-  return { VIEWS: views(), CMS_URL: 'https://cms.test', PLUGIN_SECRET: 'shared-secret' };
+  return { VIEWS: views(), SERVICE_TOKEN_RSVP: 'r'.repeat(43), CMS_URL: 'https://cms.test', PLUGIN_SECRET: 'shared-secret' };
 }
 
 function request(path: string, init?: RequestInit): Request {
@@ -92,6 +93,7 @@ function stubCms(pages: FakePage[], ingest = { scanned: 0, created: 0, more: fal
 
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input : input.url);
+    if (url.pathname === '/__cms/protocol') return Response.json({ version:1, security:{ version:1, capabilities:['scoped-service-identity'] } });
     const method = init?.method ?? 'GET';
     const call: RecordedCall = {
       method,

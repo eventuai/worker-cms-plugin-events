@@ -14,7 +14,7 @@ const VIEWS = { fetch: async (input: RequestInfo | URL) => {
 } } as unknown as Fetcher;
 const queued = vi.fn(async (..._mail: unknown[]) => undefined);
 const env = {
-  VIEWS, CMS_URL: 'https://cms.test', PLUGIN_SECRET: 'secret', PUBLIC_BASE_URL: 'https://rsvp.test', EMAIL_FROM: 'events@example.com', EMAIL_QUALITY_KEY: 'key',
+  VIEWS, SERVICE_TOKEN_RSVP: 'r'.repeat(43), CMS_URL: 'https://cms.test', PLUGIN_SECRET: 'secret', PUBLIC_BASE_URL: 'https://rsvp.test', EMAIL_FROM: 'events@example.com', EMAIL_QUALITY_KEY: 'key',
   EMAIL: { send: queued }, MAIL_QUEUE: { send: queued, sendBatch: queued },
   EDM_QUEUE_PROGRESS: { getByName: () => ({ fetch: async (url: string) => url.endsWith('/status') ? Response.json({ status: 'new', next: 0, total: 0 }) : (queued(), Response.json({ status: 'complete', next: 1, total: 1 })) }) },
 };

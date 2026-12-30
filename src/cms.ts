@@ -172,6 +172,33 @@ export class CmsClient extends PageRefClient {
   private readonly link: { base: string; secret: string };
   private actingUserId: string | null = null;
   private viewerToken: string | null = null;
+  private jobProof?: string;
+
+  async forJob(token: unknown): Promise<this> {
+    if (this.actingUserId || this.jobProof) throw new Error('acting_context_conflict');
+    if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{43,128}$/.test(token)) throw new Error('invalid_service_token');
+    const offer = (await this.getProtocol()).security;
+    const capabilities = offer?.capabilities;
+    if (offer?.version !== 1 || !Array.isArray(capabilities)
+        || !capabilities.every(name => typeof name === 'string' && /^[a-z][a-z0-9-]{0,63}$/.test(name))
+        || new Set(capabilities).size !== capabilities.length
+        || !capabilities.includes('scoped-service-identity')) {
+      throw new Error('security_requirements_unmet');
+    }
+    if (this.actingUserId || this.jobProof) throw new Error('acting_context_conflict');
+    this.jobProof = token;
+    return this;
+  }
+
+  private sendCms = (input: RequestInfo | URL, init: RequestInit = {}) => {
+    const headers = new Headers(init.headers);
+    const path = new URL(input instanceof Request ? input.url : input).pathname;
+    if (this.jobProof && /^\/__cms\/pages(?:\/|$)/.test(path) && path !== '/__cms/pages/lookup') {
+      if (headers.has('x-acting-user-token') || headers.has('x-acting-user-id')) throw new Error('acting_context_conflict');
+      headers.set('x-cms-service-token', this.jobProof);
+    }
+    return signedCmsFetch(this.link.secret, input, { ...init, headers, redirect: 'manual' });
+  };
 
   /** `SIGN_KEY` signs what guests get: links and printed codes. */
   constructor(private readonly env: CmsClientEnv & { SIGN_KEY?: string }) {
@@ -181,7 +208,7 @@ export class CmsClient extends PageRefClient {
       pluginId: PLUGIN_ID,
       // The wrapper adds x-acting-user-id (when set) to every base-client
       // call, so the host can charge credit costs to the signed-in admin.
-      fetcher: (input, init) => signedCmsFetch(env.PLUGIN_SECRET, input, this.actingRequestInit(init)),
+      fetcher: (input, init) => this.sendCms(input, this.actingRequestInit(init)),
     });
     this.link = { base: (env.CMS_URL ?? '').replace(/\/+$/, ''), secret: env.PLUGIN_SECRET ?? '' };
     return withCredits(this);
@@ -203,6 +230,7 @@ export class CmsClient extends PageRefClient {
    * uncharged.
    */
   actAs(userId: string | number | null | undefined, token: string | null = null): this {
+    if (this.jobProof) throw new Error('acting_context_conflict');
     this.actingUserId = userId === null || userId === undefined || userId === '' ? null : String(userId);
     // The host's signed proof of that user. The CMS lets a search match fields
     // labelled as PII only when it names someone who may see them.
@@ -292,7 +320,7 @@ export class CmsClient extends PageRefClient {
   /** One page annotated with its current CMS publish state. */
   async getWithLiveStatus(id: number): Promise<CmsPage> {
     const path = `/pages/${id}?include_live_status=1`;
-    const response = await signedCmsFetch(this.link.secret, `${this.link.base}/__cms${path}`, { redirect: 'manual', headers: this.linkHeaders() });
+    const response = await this.sendCms(`${this.link.base}/__cms${path}`, { redirect: 'manual', headers: this.linkHeaders() });
     if (!response.ok) {
       const code = await response.text().then((text) => text.trim().slice(0, 160) || 'error').catch(() => 'error');
       throw new CmsApiError(response.status, code, 'GET', path);
@@ -330,7 +358,7 @@ export class CmsClient extends PageRefClient {
     if (!wantCount) params.set('count', '0');
 
     const path = `/pages?${params}`;
-    const response = await signedCmsFetch(this.link.secret, `${this.link.base}/__cms${path}`, { redirect: 'manual', headers: this.linkHeaders() });
+    const response = await this.sendCms(`${this.link.base}/__cms${path}`, { redirect: 'manual', headers: this.linkHeaders() });
     if (!response.ok) {
       const text = await response.text().catch(() => '');
       let code = 'error';
@@ -379,7 +407,7 @@ export class CmsClient extends PageRefClient {
     if (opts.pointerValue !== undefined) params.set('pointer_value', String(opts.pointerValue));
     if (opts.pageId !== undefined) params.set('parent_id', String(opts.pageId));
     const query = params.size ? `?${params}` : '';
-    const response = await signedCmsFetch(this.link.secret, `${this.link.base}/__cms/limits${query}`, {
+    const response = await this.sendCms(`${this.link.base}/__cms/limits${query}`, {
       redirect: 'manual',
       headers: this.linkHeaders(),
     });
@@ -398,7 +426,7 @@ export class CmsClient extends PageRefClient {
    * created page fires this plugin's `submission` hook.
    */
   async ingestSubmissions(): Promise<{ scanned: number; created: number; more: boolean }> {
-    const response = await signedCmsFetch(this.link.secret, `${this.link.base}/__cms/ingest/submissions`, {
+    const response = await this.sendCms(`${this.link.base}/__cms/ingest/submissions`, {
       method: 'POST',
       redirect: 'manual',
       headers: this.linkHeaders(),
@@ -419,7 +447,7 @@ export class CmsClient extends PageRefClient {
       const chunk = unique.slice(index, index + 100);
       if (!chunk.length) continue;
       const path = '/pages/publish';
-      const response = await signedCmsFetch(this.link.secret, `${this.link.base}/__cms${path}`, {
+      const response = await this.sendCms(`${this.link.base}/__cms${path}`, {
         method: 'POST',
         redirect: 'manual',
         headers: this.linkHeaders({ 'content-type': 'application/json' }),
@@ -452,7 +480,7 @@ export class CmsClient extends PageRefClient {
    * merges every patch, versions every page, and commits the chunk atomically. */
   async batchUpdate(inputs: CmsBatchUpdateInput[]): Promise<CmsPage[]> {
     if (!inputs.length) return [];
-    const response = await signedCmsFetch(this.link.secret, `${this.link.base}/__cms/pages/batch`, {
+    const response = await this.sendCms(`${this.link.base}/__cms/pages/batch`, {
       method: 'PATCH',
       redirect: 'manual',
       headers: this.linkHeaders({ 'content-type': 'application/json' }),
@@ -495,7 +523,7 @@ export class CmsClient extends PageRefClient {
     let total = 0;
     // Bounded loop: the host caps each call, so iterations ≈ children / 1000.
     for (;;) {
-      const response = await signedCmsFetch(this.link.secret, `${this.link.base}/__cms/pages/duplicate`, {
+      const response = await this.sendCms(`${this.link.base}/__cms/pages/duplicate`, {
         method: 'POST',
         redirect: 'manual',
         headers: this.linkHeaders({ 'content-type': 'application/json' }),
@@ -535,7 +563,7 @@ export class CmsClient extends PageRefClient {
     // Trashed rows leave draft_pages, so each call drains the next slice; loop
     // until the host reports it is done.
     for (;;) {
-      const response = await signedCmsFetch(this.link.secret, `${this.link.base}/__cms/pages/delete-children`, {
+      const response = await this.sendCms(`${this.link.base}/__cms/pages/delete-children`, {
         method: 'POST',
         redirect: 'manual',
         headers: this.linkHeaders({ 'content-type': 'application/json' }),
@@ -566,7 +594,7 @@ export class CmsClient extends PageRefClient {
     let trashed = 0;
     let requests = 0;
     while (requests < maxRequests) {
-      const response = await signedCmsFetch(this.link.secret, `${this.link.base}/__cms/pages/delete-children`, {
+      const response = await this.sendCms(`${this.link.base}/__cms/pages/delete-children`, {
         method: 'POST',
         redirect: 'manual',
         headers: this.linkHeaders({ 'content-type': 'application/json' }),

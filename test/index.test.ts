@@ -9,6 +9,7 @@ import { renderView } from '../src/templates/liquid';
 import { queueCheckpoints } from './edm-queue-fixture';
 
 interface PluginEnv {
+  SERVICE_TOKEN_TEMPLATES?: string;
   CMS_URL?: string;
   PLUGIN_SECRET?: string;
   PUBLIC_BASE_URL?: string;
@@ -251,6 +252,8 @@ describe('plugin contract', () => {
     const creates: Array<Record<string, unknown>> = [];
     const cmsFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input : input.url);
+      if (url.pathname === '/__cms/protocol') return Response.json({ version:1, security:{ version:1, capabilities:['scoped-service-identity'] } });
+      expect(new Headers(init?.headers).get('x-cms-service-token')).toBe('t'.repeat(43));
       if (url.pathname === '/__cms/pages/7') {
         return Response.json({
           page: {
@@ -276,7 +279,7 @@ describe('plugin contract', () => {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-plugin-secret': 'shared-secret' },
       body: JSON.stringify({ event: 'create', page: { id: 7, page_type: 'event', name: 'Launch' } }),
-    }), env({ CMS_URL: 'https://cms.test', PLUGIN_SECRET: 'shared-secret' }));
+    }), env({ SERVICE_TOKEN_TEMPLATES: 't'.repeat(43), CMS_URL: 'https://cms.test', PLUGIN_SECRET: 'shared-secret' }));
 
     expect(response.status).toBe(200);
     expect(await response.text()).toBe('ok');
@@ -307,6 +310,8 @@ describe('plugin contract', () => {
     const creates: Array<Record<string, unknown>> = [];
     const cmsFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input : input.url);
+      if (url.pathname === '/__cms/protocol') return Response.json({ version:1, security:{ version:1, capabilities:['scoped-service-identity'] } });
+      expect(new Headers(init?.headers).get('x-cms-service-token')).toBe('t'.repeat(43));
       if (url.pathname === '/__cms/pages/7') {
         return Response.json({
           page: {
@@ -332,7 +337,7 @@ describe('plugin contract', () => {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-plugin-secret': 'shared-secret' },
       body: JSON.stringify({ event: 'create', page: { id: 7, page_type: 'event', name: 'Launch' } }),
-    }), env({ CMS_URL: 'https://cms.test', PLUGIN_SECRET: 'shared-secret' }));
+    }), env({ SERVICE_TOKEN_TEMPLATES: 't'.repeat(43), CMS_URL: 'https://cms.test', PLUGIN_SECRET: 'shared-secret' }));
 
     expect(response.status).toBe(200);
     expect(await response.text()).toBe('ok');

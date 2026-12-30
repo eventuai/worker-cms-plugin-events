@@ -89,11 +89,17 @@ import {
 // The plugin manifest (content types, blocks, nav, hooks, page-view overrides)
 // is plain data, so it lives as a static JSON file served verbatim at
 // /__plugin/manifest rather than being assembled from constants here.
+import type { Tenant } from '@lionrockjs/worker-cms-plugin';
 import MANIFEST from './manifest.json';
 
 export { EdmQueueProgress } from './edm-queue';
 
-interface PluginEnv extends EdmEnv, GuestImportEnv {
+type Job = 'SERVICE_TOKEN_RSVP' | 'SERVICE_TOKEN_TEMPLATES' | 'SERVICE_TOKEN_MAIL';
+function jobClient(env: PluginEnv, tenant: Tenant, job: Job) {
+  return new CmsClient(tenantClientEnv(env, tenant)).forJob(tenant.vars[job] ?? (tenant.legacy ? env[job] : undefined));
+}
+
+interface PluginEnv extends EdmEnv, GuestImportEnv, Partial<Record<Job, string>> {
   PLUGIN_SECRET?: string;
   /** Base URL of the CMS Worker (for the Plugin API write-back API), e.g. https://cms.eventuai.com */
   CMS_URL?: string;
@@ -129,6 +135,7 @@ export default {
     // become that tenant's pair, so every CmsClient built from `env` is bound
     // to the calling CMS and cannot touch another tenant's data.
     let env = baseEnv;
+    let authenticated: Tenant | undefined;
     const secretRequired = path.startsWith('/__plugin/hooks/')
       || path.startsWith('/__plugin/publish/')
       || path.startsWith('/__plugin/admin')
@@ -136,6 +143,7 @@ export default {
     if (secretRequired) {
       const tenant = await requireTenant(request, baseEnv);
       if (tenant instanceof Response) return tenant;
+      authenticated = tenant;
       env = tenantClientEnv(baseEnv, tenant);
     }
 
@@ -169,11 +177,23 @@ export default {
       // 100-page delete chunk is real CPU for a log line nobody reads.
       const pages = Array.isArray(payload.pages) ? payload.pages : payload.page !== undefined ? [payload.page] : [];
       console.log(`[events-suite] hook ${hookEvent}: ${pages.length} page(s)`);
-      if (hookEvent === 'create') {
-        for (const page of pages) await handleCreateHook({ ...payload, page }, env);
-      }
-      if (hookEvent === 'submission') {
-        for (const page of pages) await handleSubmissionHook({ ...payload, page }, env);
+      if (!authenticated) return new Response('forbidden', { status: 403 });
+      let templates: CmsClient | undefined;
+      let submissions: CmsClient | undefined;
+      try {
+        for (const page of pages as Array<CmsHookPayload['page']>) {
+          if (hookEvent === 'create' && page?.page_type === 'event') {
+            templates ??= await jobClient(baseEnv, authenticated, 'SERVICE_TOKEN_TEMPLATES');
+            const id = await templates.idOf(page.id);
+            if (id) await createSampleEdmsForEvent(templates, id);
+          } else if ((hookEvent === 'submission' || hookEvent === 'create') && page?.page_type === 'rsvp_response') {
+            submissions ??= await jobClient(baseEnv, authenticated, 'SERVICE_TOKEN_RSVP');
+            const id = await submissions.idOf(page.id);
+            if (id) await applyResponsePage(submissions, id);
+          }
+        }
+      } catch {
+        return Response.json({ error: 'hook_job_unavailable' }, { status: 503 });
       }
       return new Response('ok');
     }
@@ -298,7 +318,7 @@ export default {
       for (const tenant of await allTenants(env)) {
         const tenantEnv = tenantClientEnv(env, tenant);
         try {
-          await dispatchDueMailLists(new CmsClient(tenantEnv), env.VIEWS, tenantEnv);
+          await dispatchDueMailLists(await jobClient(env, tenant, 'SERVICE_TOKEN_MAIL'), env.VIEWS, tenantEnv);
         } catch (error) {
           // One tenant's failure must not starve the others' scheduled blasts.
           console.error(`[events-suite] scheduled dispatch failed for tenant ${tenant.id}`, error);
@@ -313,41 +333,6 @@ interface CmsHookPayload {
     id?: number | string;
     page_type?: string | null;
   };
-}
-
-async function handleCreateHook(payload: unknown, env: PluginEnv): Promise<void> {
-  const hook = payload as CmsHookPayload;
-
-  // Backwards compatibility while hosts that still emit `create` for ingested
-  // rows are upgraded to the dedicated `submission` hook.
-  if (hook?.page?.page_type === 'rsvp_response') {
-    await handleSubmissionHook(payload, env);
-    return;
-  }
-
-  if (hook?.page?.page_type !== 'event') return;
-  try {
-    const cms = new CmsClient(env);
-    const eventId = await cms.idOf(hook.page.id);
-    if (eventId) await createSampleEdmsForEvent(cms, eventId);
-  } catch (error) {
-    console.error('[events-suite] create hook sample EDM creation failed', error);
-  }
-}
-
-async function handleSubmissionHook(payload: unknown, env: PluginEnv): Promise<void> {
-  const hook = payload as CmsHookPayload;
-  if (hook?.page?.page_type !== 'rsvp_response') return;
-
-  // Apply an ingested public RSVP response to its guest. Other generic
-  // submission types are intentionally ignored by the events plugin.
-  try {
-    const cms = new CmsClient(env);
-    const responseId = await cms.idOf(hook.page.id);
-    if (responseId) await applyResponsePage(cms, responseId);
-  } catch (error) {
-    console.error('[events-suite] submission hook response apply failed', error);
-  }
 }
 
 function placeholderQrSvg(views: Fetcher, data: string): Promise<string> {
